@@ -181,20 +181,30 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       }
       const status=await cloud.pushRequest('status',sub);
       setScheduled(status.scheduled);
-      if (!status.enabled) {
-        if (sub) await sub.unsubscribe();
-        const key=Uint8Array.from(atob(status.key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
-        sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-        created=sub;
-      }
+      const plan=pushPlan(cars.filter(c=>c.ownerId===user.id),invoices);
       received.current=false;
-      await cloud.pushRequest('enable',sub,pushPlan(cars.filter(c=>c.ownerId===user.id),invoices));
+      for(let attempt=0;attempt<2;attempt++){
+        if (!status.enabled || attempt===1) {
+          if (sub) await sub.unsubscribe();
+          const key=Uint8Array.from(atob(status.key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+          sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+          created=sub;
+        }
+        try {
+          await cloud.pushRequest('enable',sub,plan);
+          break;
+        } catch(error) {
+          if (!(error instanceof Error) || !error.message.startsWith('410-expired-')) throw error;
+          setPushState('off');
+          if (attempt===1) throw error;
+        }
+      }
       created=null;
       setPushState('on');
       if(!received.current) onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
     } catch (e) {
       if (created) await created.unsubscribe().catch(()=>false);
-      onNotify('error','Rappels',e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
+      onNotify('error','Rappels',e instanceof Error && e.message.startsWith('410-expired-')?'Le service a refusé cet abonnement. Fermez puis rouvrez le navigateur et réessayez.':e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
         'Activation non confirmée. Vérifiez la connexion et les autorisations. '+(e instanceof Error && /^[0-9]{3}-[a-z]+-\d*$/.test(e.message)?e.message:''));
     } finally {setPushBusy(false);}
   };
