@@ -147,8 +147,9 @@ export default async function handler(req,res) {
     const state=row?.data || {devices:[],next:Object.fromEntries(Object.keys(labels).map(k=>[k,nextDate(day,k)]))};
     const device=subscription(sub);
     const known=device && state.devices.find(d=>d.sub.endpoint===device.endpoint);
-    if (action==='status') return reply(200,{key:keys.publicKey,enabled:!!known,scheduled:scope==='live' && !!process.env.CRON_SECRET});
+    if (action==='status') return reply(200,{subscribed:state.devices.length>0,key:keys.publicKey,enabled:!!known,scheduled:scope==='live' && !!process.env.CRON_SECRET});
     if (state.lease>Date.now()) return reply(409);
+    const previous=JSON.stringify(state);
     if (action==='sync' || action==='enable') {
       if (action==='sync' && !state.devices.length) return reply(200,{enabled:false});
       if (Array.isArray(req.body.plan)) {
@@ -170,6 +171,7 @@ export default async function handler(req,res) {
       }
     }
     if (action==='sync') {
+      if (previous===JSON.stringify(state)) return reply(200,{enabled:true});
       stage='sync';
       await store.write(path,state,row.etag);
       return reply(200,{enabled:true});
@@ -177,6 +179,7 @@ export default async function handler(req,res) {
     if (action==='remove' && device) {
       if (!known) return reply(200);
       state.devices=state.devices.filter(d=>d!==known);
+      if(!state.devices.length) state.events=[];
     } else if (action==='enable' && device) {
       if (!state.devices.length) for (const k of Object.keys(state.next)) state.next[k]=nextDate(day,k);
       if (!known && state.devices.length>=5) return reply(409);

@@ -299,7 +299,7 @@ class CloudConnector {
       const info=await result.json().catch(()=>({}));
       throw new Error(result.status===429?'429':[result.status,info.error,info.code].join('-'));
     }
-    return await result.json() as {key:string,enabled:boolean,scheduled:boolean};
+    return await result.json() as {key:string,enabled:boolean,scheduled:boolean,subscribed:boolean};
   }
 
   public async logout(): Promise<void> {
