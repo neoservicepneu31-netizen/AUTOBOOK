@@ -592,7 +592,7 @@ class CloudConnector {
     if (!this.isConnected()) return;
     const path = `notifications/${notificationId}`;
     try {
-      await setDoc(doc(db, "notifications", notificationId), { actionDone: true, read: true }, { merge: true });
+      await setDoc(doc(db, "notifications", notificationId), { actionDone: true, read: true, completedAt: new Date().toISOString() }, { merge: true });
     } catch (e) { 
       handleFirestoreError(e, OperationType.WRITE, path);
     }

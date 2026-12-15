@@ -117,6 +117,7 @@ export const analyzeInvoiceImage = async (base64Data: string, mimeType: string =
             "date": "YYYY-MM-DD", 
             "km": entier, 
             "price": total décimal, 
+            "volume": litres de carburant achetés uniquement si type fuel, nombre décimal sans unité (exemple 35.5), null si absent, jamais le prix par litre,
             "specs": { 
               "tireDimensions": "ex: 205/55 R16 91V", 
               "oilViscosity": "ex: 5W30",

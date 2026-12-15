@@ -1,12 +1,9 @@
 
-import { Invoice, Car, AppNotification } from '../types';
+import type { Invoice, Car, AppNotification } from '../types';
 
 const BASE_RULES = {
   REVISION_KM: 20000,
   REVISION_MONTHS: 12,
-  CHECK_FLUIDS_DAYS: 30,
-  CHECK_TIRES_DAYS: 30,
-  CHECK_OIL_DAYS: 90,
   CT_INTERVAL_YEARS: 2,
   TIRE_LIFESPAN_KM: 45000, 
   TIRE_AGE_YEARS: 5,
@@ -41,38 +38,24 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const pendingTasks: {id: string, label: string, severity: 'low' | 'high', basis?: string}[] = [];
   const upcomingDeadlines: MaintenanceStatus['upcomingDeadlines'] = [];
 
-  const lastDocDate = invoices.length > 0 
-    ? new Date(Math.max(...invoices.map(i => new Date(i.date).getTime())))
-    : new Date(car.firstRegistrationDate);
-
-  const daysSinceLastCheck = Math.floor((today.getTime() - lastDocDate.getTime()) / (1000 * 60 * 60 * 24));
-
-  // --- 0. CONTRÔLES PÉRIODIQUES (SÉCURITÉ) ---
-  if (daysSinceLastCheck >= BASE_RULES.CHECK_TIRES_DAYS) {
-    pendingTasks.push({
-      id: 'check_tires',
-      label: 'Vérifier la pression des pneus',
-      severity: 'high',
-      basis: `Dernier contrôle il y a ${daysSinceLastCheck} jours (Recommandé tous les 30 jours)`
-    });
-  }
-
-  if (daysSinceLastCheck >= BASE_RULES.CHECK_FLUIDS_DAYS) {
-    pendingTasks.push({
-      id: 'check_fluids',
-      label: 'Vérifier les niveaux (Lave-glace, Refroidissement)',
-      severity: 'low',
-      basis: `Dernier contrôle il y a ${daysSinceLastCheck} jours`
-    });
-  }
-
-  if (daysSinceLastCheck >= BASE_RULES.CHECK_OIL_DAYS) {
-    pendingTasks.push({
-      id: 'check_oil',
-      label: 'Vérifier le niveau d\'huile moteur',
-      severity: 'high',
-      basis: `Dernier contrôle il y a ${daysSinceLastCheck} jours`
-    });
+  // Only an explicit completion resets each inspection, independently of invoices.
+  for (const [id, label, severity] of [
+    ['check_tires', 'Vérifier la pression des pneus', 'high'],
+    ['check_fluids', 'Vérifier les niveaux (Lave-glace, Refroidissement)', 'low'],
+    ['check_oil', "Vérifier le niveau d'huile moteur", 'high']
+  ] as const) {
+    const history = notifications.filter(n => n.carId === car.id && n.title === label && n.actionDone);
+    const latest = Math.max(...history.map(n => Date.parse((n as AppNotification & {completedAt?: string}).completedAt || n.date)).filter(Number.isFinite));
+    const due = new Date(Number.isFinite(latest) ? latest : car.firstRegistrationDate + 'T00:00:00');
+    due.setHours(0,0,0,0);
+    if (id === 'check_tires') due.setDate(due.getDate()+15);
+    else {
+      const day = due.getDate();
+      due.setMonth(due.getMonth()+2, 0);
+      due.setDate(Math.min(day,due.getDate()));
+    }
+    if (today >= due) pendingTasks.push({ id, label, severity,
+      basis: (id === 'check_tires' ? 'Tous les 15 jours' : 'Chaque mois') + ' · Validez après contrôle.' });
   }
 
   const make = car.name.split(' ')[0].toUpperCase();
@@ -225,9 +208,10 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   });
 
   const filteredPendingTasks = pendingTasks.map(task => {
-    const relevantNotif = notifications.find(n => n.carId === car.id && n.title === task.label && !n.actionDone && !n.read);
+    const relevantNotif = notifications.find(n => n.carId === car.id && n.title === task.label && !n.actionDone && (!n.read || task.id.startsWith("check_")));
     return relevantNotif ? { ...task, notificationId: relevantNotif.id } : task;
   }).filter(task => {
+    if (task.id.startsWith("check_")) return true;
     const doneNotif = notifications.find(n => n.carId === car.id && n.title === task.label && (n.actionDone || n.read));
     return !doneNotif;
   });
