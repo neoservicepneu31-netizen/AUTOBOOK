@@ -289,7 +289,25 @@ class CloudConnector {
     }
   }
 
+  public async pushRequest(action:'status'|'enable'|'remove',sub: PushSubscription|null) {
+    const token=await auth?.currentUser?.getIdToken();
+    if (!token) throw new Error('auth');
+    const result=await fetch('/api/push',{method:'POST',redirect:'error',
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({action,sub:sub?.toJSON()}),signal:AbortSignal.timeout(20000)});
+    if (!result.ok) throw new Error(String(result.status));
+    return await result.json() as {key:string,enabled:boolean,scheduled:boolean};
+  }
+
   public async logout(): Promise<void> {
+    try {
+      const reg=await navigator.serviceWorker?.getRegistration();
+      const sub=await reg?.pushManager?.getSubscription();
+      if (sub) {
+        try { await this.pushRequest('remove',sub); }
+        finally { await sub.unsubscribe(); }
+      }
+    } catch { console.warn('Désabonnement non confirmé'); }
     if (!this.isConnected()) return;
     await signOut(auth);
   }
