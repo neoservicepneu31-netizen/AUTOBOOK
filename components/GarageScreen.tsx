@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { Car, User, NewsArticle, Invoice, AppNotification } from '../types';
 import { Plus, Car as CarIcon, Bike, ChevronRight, LogOut, Newspaper, X, ArrowRight, FolderOpen, DownloadCloud, ShieldCheck, Zap, Bell, BellRing, ShieldAlert, RefreshCw, Trash2 } from 'lucide-react';
-import { requestNotificationPermission, checkVehicleHealthAndNotify } from '../services/notificationService';
+import { reminderCalendar, sendLocalNotification, requestNotificationPermission, checkVehicleHealthAndNotify } from '../services/notificationService';
 import { calculateMaintenanceStatus } from '../services/mechanicRules';
 import { cloud } from '../services/cloudService';
 import { GarageNotificationsModal } from './GarageNotificationsModal';
@@ -95,28 +95,40 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       setShowNotifyPrompt(true);
     }
     
-    // Listen to Firestore notifications
-    const unsubscribe = cloud.listenToUserNotifications(user.id, (notifs) => {
+    let current: AppNotification[] | null = null;
+    const run = () => {
+      if (!current) return;
+      for (const car of cars) void checkVehicleHealthAndNotify(car, invoices.filter(i=>i.carId===car.id), user.email, user.id, current);
+    };
+    const unsubscribe = cloud.listenToUserNotifications(user.id, notifs => {
       setNotifications(notifs);
-      
-      // Trigger health checks only after we have notifications to avoid duplicates
-      cars.forEach(car => {
-        const carInvoices = invoices.filter(i => i.carId === car.id);
-        checkVehicleHealthAndNotify(car, carInvoices, user.email, user.id, notifs);
-      });
+      current = notifs;
+      run();
     });
-
+    const timer = window.setInterval(run, 60000);
+    window.addEventListener('focus', run);
     return () => {
-      if (unsubscribe) unsubscribe();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', run);
+      unsubscribe?.();
     };
   }, [cars, invoices, user.email, user.id]);
 
   const handleEnableNotifications = async () => {
-    const granted = await requestNotificationPermission();
-    if (granted) {
-      setShowNotifyPrompt(false);
-      onNotify('success', 'Notifications', "✅ Alertes activées ! Vous recevrez désormais vos rappels de révision et contrôle technique.");
-    }
+    const granted = await requestNotificationPermission().catch(()=>false);
+    setShowNotifyPrompt(false);
+    const sent = granted && await sendLocalNotification('AutoBook', 'Test des rappels sur cet appareil');
+    onNotify(sent ? 'success' : 'info', 'Notifications', sent ?
+      'Test transmis au système. Vérifiez son affichage sur cet appareil.' :
+      'Notifications indisponibles. Vérifiez les autorisations ou utilisez votre agenda.');
+  };
+
+  const downloadCalendar = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([reminderCalendar()], {type:'text/calendar;charset=utf-8'}));
+    link.download = 'AutoBook.ics';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
   };
 
   const unreadCount = notifications.filter(n => !n.read).length;
@@ -169,18 +181,16 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       </div>
 
       <div className="flex-1 p-6 space-y-10 overflow-y-auto">
-        {showNotifyPrompt && (
-          <div className="bg-nsp-primary/10 border border-nsp-primary/30 p-5 rounded-[2.5rem] flex items-center gap-4 animate-bounce-subtle">
-             <div className="p-3 bg-nsp-primary rounded-2xl text-white">
-                <BellRing size={24} />
-             </div>
-             <div className="flex-1">
-                <h4 className="text-white font-black text-[10px] uppercase tracking-widest">Activer les alertes ?</h4>
-                <p className="text-gray-500 text-[9px] font-medium leading-tight mt-1">Ne ratez plus vos contrôles techniques et révisions constructeur.</p>
-             </div>
-             <button onClick={handleEnableNotifications} className="bg-white text-black px-4 py-2.5 rounded-xl font-black text-[9px] uppercase shadow-lg active:scale-95">ACTIVER</button>
+        <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
+          <h4 className="font-bold">Rappels d’entretien</h4>
+          <p className="text-sm">Pneus tous les 15 jours. Huile et liquide de refroidissement chaque mois.</p>
+          <p className="text-xs text-gray-300">Les alertes AutoBook fonctionnent dans le garage ouvert. Pour recevoir des rappels à 9 h même après fermeture, importez le fichier une fois dans votre agenda et autorisez ses alertes. Les dates de l’agenda sont indépendantes des contrôles validés.</p>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={handleEnableNotifications} className="border rounded-xl px-3 py-3 text-xs">{showNotifyPrompt ? 'Activer et tester' : 'Tester une alerte'}</button>
+            <button onClick={downloadCalendar} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold">Ajouter à mon agenda</button>
           </div>
-        )}
+        </section>
+
 
         {/* News Feed */}
         <div className="space-y-6">

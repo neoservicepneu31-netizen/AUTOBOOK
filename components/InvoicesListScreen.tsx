@@ -28,7 +28,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
     const unique = Array.from(new Map(filtered.map(i => [i.id, i])).values());
     return unique;
   }, [invoices, filter]);
-  const totalSpend = invoices.reduce((acc, inv) => acc + inv.price, 0);
+  const totalSpend = filteredInvoices.reduce((acc, inv) => acc + inv.price, 0);
 
   const isPDF = (url?: string) => {
     if (!url) return false;
@@ -165,7 +165,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   </div>
                   <div className="overflow-hidden">
                     <h4 className="text-white font-bold text-sm uppercase truncate tracking-tight">{inv.title}</h4>
-                    <p className="text-[10px] text-gray-500 mt-1">{inv.date} • {inv.km.toLocaleString()} KM</p>
+                    <p className="text-[10px] text-gray-500 mt-1">{inv.date} • {inv.km.toLocaleString()} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
