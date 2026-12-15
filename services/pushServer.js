@@ -188,7 +188,18 @@ export default async function handler(req,res) {
       stage='reserve';
       const etag=await store.write(path,state,row?.etag);
       stage='send';
-      await send(device,JSON.stringify({body:'Test reçu depuis le serveur AutoBook.',tag:'test-serveur'}));
+      try {
+        await send(device,JSON.stringify({body:'Test reçu depuis le serveur AutoBook.',tag:'test-serveur'}));
+      } catch (error) {
+        if (![404,410].includes(error.statusCode)) throw error;
+        state.devices=state.devices.filter(d=>d!==known);
+        if (!state.recoveredAt || Date.now()-state.recoveredAt>60000) {
+          state.recoveredAt=Date.now();
+          state.lastTest=0;
+        }
+        await store.write(path,state,etag);
+        return reply(410,{error:'expired',code:error.statusCode});
+      }
       if (!known) state.devices.push({sub:device});
       else known.sub=device;
       stage='confirm';
