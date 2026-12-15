@@ -572,7 +572,24 @@ class CloudConnector {
     const path = "notifications";
     const q = query(collection(db, "notifications"), where("userId", "==", userId), orderBy("date", "desc"));
     return onSnapshot(q, (snapshot) => {
-      callback(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as AppNotification)));
+      const rows = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as AppNotification & {completedAt?: string}));
+      // Legacy clients could issue the same check repeatedly before a write was acknowledged.
+      const completed = new Map<string, number>();
+      const key = (n: AppNotification) => n.carId + ':' + n.title;
+      const periodic = (n: AppNotification) => /^task_/.test(n.id) && /_check_(oil|fluids|tires)_/.test(n.id);
+      for (const n of rows) {
+        if (periodic(n) && n.actionDone) {
+          completed.set(key(n), Math.max(completed.get(key(n)) || 0, Date.parse(n.completedAt || n.date)));
+        }
+      }
+      const seen = new Set<string>();
+      callback(rows.filter(n => {
+        if (!periodic(n) || n.actionDone) return true;
+        const k = key(n);
+        if (seen.has(k) || Date.parse(n.date) <= (completed.get(k) || 0)) return false;
+        seen.add(k);
+        return true;
+      }));
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, path);
     });
