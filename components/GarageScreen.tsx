@@ -1,3 +1,4 @@
+import { pushPlan } from '../services/prevention.js';
 
 import React, { useState, useEffect } from 'react';
 import { Car, User, NewsArticle, Invoice, AppNotification } from '../types';
@@ -173,14 +174,14 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
         sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
         created=sub;
       }
-      await cloud.pushRequest('enable',sub);
+      await cloud.pushRequest('enable',sub,pushPlan(cars.filter(c=>c.ownerId===user.id),invoices));
       created=null;
       setPushState('on');
       onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
     } catch (e) {
       if (created) await created.unsubscribe().catch(()=>false);
       onNotify('error','Rappels',e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
-        'Opération non confirmée. Vérifiez votre connexion et les autorisations du navigateur puis réessayez.');
+        'Activation non confirmée. Vérifiez la connexion et les autorisations. '+(e instanceof Error && /^[0-9]{3}-[a-z]+-\d*$/.test(e.message)?e.message:''));
     } finally {setPushBusy(false);}
   };
 
@@ -244,8 +245,8 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       <div className="flex-1 p-6 space-y-10 overflow-y-auto">
         <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
           <h4 className="font-bold">Rappels d’entretien</h4>
-          <p className="text-sm">Pneus tous les 15 jours. Huile et liquide de refroidissement chaque mois.</p>
-          <p className="text-xs text-gray-300">Les rappels du garage commencent à l’activation et restent indépendants des contrôles validés sur chaque véhicule.</p>
+          <p className="text-sm">Pression un mois après montage puis tous les 15 jours. Huile, liquide de frein et refroidissement chaque mois.</p>
+          <p className="text-xs text-gray-300">Vidange à J−15 et contrôle technique à J−30 selon les factures. Vérifiez les dates du constructeur et du procès-verbal. L’agenda exporte seulement les contrôles réguliers.</p>
           {pushState==='unsupported' ? <p className="text-sm">Sur iPhone, ajoutez AutoBook à l’écran d’accueil depuis Safari puis ouvrez son icône. Sinon, utilisez un navigateur compatible ou votre agenda.</p> :
           <div className="space-y-2">
             <p className="text-sm" role="status">{pushState==='loading'?'Vérification de cet appareil…':pushState==='on'?

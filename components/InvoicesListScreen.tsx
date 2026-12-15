@@ -165,7 +165,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   </div>
                   <div className="overflow-hidden">
                     <h4 className="text-white font-bold text-sm uppercase truncate tracking-tight">{inv.title}</h4>
-                    <p className="text-[10px] text-gray-500 mt-1">{inv.date} • {inv.km.toLocaleString()} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
+                    <p className="text-[10px] text-gray-500 mt-1">{inv.work && <span className="block text-gray-300 whitespace-pre-line">{inv.work}</span>}{inv.date} • {inv.km.toLocaleString()} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">

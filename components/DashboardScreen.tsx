@@ -1,3 +1,4 @@
+import { prevention } from '../services/prevention.js';
 import { InvoicesListScreen } from './InvoicesListScreen';
 
 import React, { useEffect, useState, useMemo } from 'react';
@@ -282,6 +283,14 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             ))}
         </div>
 
+        {prevention(invoices).length>0 && <section className="bg-nsp-card p-5 rounded-3xl text-sm space-y-3">
+          <h3 className="font-bold text-white">Prévention selon vos factures</h3>
+          {prevention(invoices).map(e=><button key={e.kind} onClick={()=>setViewingInvoice(e.invoice)} className="text-left block w-full border-t border-white/10 pt-2">
+            <strong className="text-white">{e.label}</strong>
+            <span className="block text-gray-300">Facture du {e.invoice.date.split('-').reverse().join('/')} · {e.invoice.title}</span>
+            <span className="block text-white">Rappel le {e.alert.split('-').reverse().join('/')} · Échéance le {e.due.split('-').reverse().join('/')}{e.estimate?' à confirmer':''}</span>
+          </button>)}
+        </section>}
         {/* Diagnostic Banner */}
         <div className={`relative overflow-hidden rounded-[2.5rem] border p-8 shadow-2xl ${proactiveStatus.status === 'critical' ? 'border-red-600 bg-red-900/10' : 'border-nsp-success/30 bg-green-900/10'}`}>
           <div className="flex items-start gap-4">
