@@ -51,7 +51,10 @@ const App: React.FC = () => {
     let cancelled=false;
     const sync=async()=>{
       const plan=pushPlan(allCars.filter(c=>c.ownerId===user.id),allInvoices);
-      try { await cloud.pushRequest('sync',null,plan); }
+      try {
+        const status=await cloud.pushRequest('status',null);
+        if (!cancelled && status.subscribed) await cloud.pushRequest('sync',null,plan);
+      }
       catch {
         if (!cancelled) showNotification('info','Rappels à vérifier','Synchronisation des échéances non confirmée. Actualisez le garage pour réessayer.');
       }

@@ -8,6 +8,10 @@ self.addEventListener('push', event => {
     body: String(payload.body || 'Un contrôle est à prévoir.').slice(0,200),
     tag: String(payload.tag || 'autobook-maintenance'),
     data: {url: self.registration.scope}
+  }).then(async () => {
+    if (payload.tag !== 'test-serveur') return;
+    const windows = await self.clients.matchAll({type:'window', includeUncontrolled:true});
+    for (const client of windows) client.postMessage({type:'AUTOBOOK_PUSH_RECEIVED'});
   }));
 });
 
