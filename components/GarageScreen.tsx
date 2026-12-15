@@ -146,6 +146,19 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
     return ()=>{disposed=true;};
   }, [user.id]);
 
+  const received = React.useRef(false);
+  useEffect(()=>{
+    if (!pushSupported) return;
+    const listener=(e:MessageEvent)=>{
+      if(e.data?.type==='AUTOBOOK_PUSH_RECEIVED') {
+        received.current=true;
+        onNotify('success','Test reçu','Cet appareil a reçu le message du serveur et demandé son affichage au système.');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message',listener);
+    return ()=>navigator.serviceWorker.removeEventListener('message',listener);
+  },[pushSupported,onNotify]);
+
   const managePush = async (remove=false) => {
     if (pushBusy) return;
     setPushBusy(true);
@@ -174,10 +187,11 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
         sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
         created=sub;
       }
+      received.current=false;
       await cloud.pushRequest('enable',sub,pushPlan(cars.filter(c=>c.ownerId===user.id),invoices));
       created=null;
       setPushState('on');
-      onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
+      if(!received.current) onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
     } catch (e) {
       if (created) await created.unsubscribe().catch(()=>false);
       onNotify('error','Rappels',e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
@@ -193,7 +207,18 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
   };
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const visibleNotices = React.useMemo(()=>{
+    const active=new Map(cars.map(car=>[car.id,calculateMaintenanceStatus(car,invoices.filter(i=>i.carId===car.id),notifications)]));
+    return notifications.filter(n=>{
+      if(n.actionDone) return false;
+      if(!n.carId || !/^(task|deadline)_/.test(n.id)) return true;
+      const health=active.get(n.carId);
+      if(!health) return false;
+      if(n.id.startsWith('deadline_')) return health.upcomingDeadlines.some(d=>n.title.includes(d.label)&&n.message.includes(d.date));
+      return health.pendingTasks.some(t=>t.label===n.title);
+    });
+  },[cars,invoices,notifications]);
+  const unreadCount = visibleNotices.filter(n => !n.read).length;
 
   return (
     <div className="min-h-full bg-nsp-bg flex flex-col pb-20">
@@ -252,7 +277,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
             <p className="text-sm" role="status">{pushState==='loading'?'Vérification de cet appareil…':pushState==='on'?
               (scheduled?'Rappels activés, même application fermée.':'Abonnement de test · envoi automatique inactif.'):
               pushState==='offline'?'État de l’abonnement indisponible.':'Rappels à distance désactivés sur cet appareil.'}</p>
-            <p className="text-xs text-gray-300">En activant, vous acceptez le stockage privé de cet abonnement et un test immédiat. La déconnexion retire cet appareil.</p>
+            <p className="text-xs text-gray-300">En activant, vous acceptez un test immédiat et le stockage privé de votre abonnement, des types de contrôle et des dates. Les factures restent dans le dossier. La déconnexion retire cet appareil.</p>
             <button disabled={pushBusy || pushState==='loading'} onClick={()=>managePush()} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold disabled:opacity-50">
               {pushBusy?'En cours…':pushState==='on'?'Tester l’envoi du serveur':'Activer les rappels sur cet appareil'}
             </button>
@@ -391,7 +416,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       {/* Article Modal */}
       <GarageNotificationsModal 
         isOpen={isNotificationsModalOpen}
-        notifications={notifications.filter(n => !n.actionDone)}
+        notifications={visibleNotices}
         onClose={() => setIsNotificationsModalOpen(false)}
         onMarkAsRead={(id) => cloud.markNotificationAsRead(id)}
         onMarkAllAsRead={() => cloud.markAllUserNotificationsAsRead(user.id)}
