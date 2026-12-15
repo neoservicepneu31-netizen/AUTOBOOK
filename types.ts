@@ -117,6 +117,10 @@ export interface Invoice {
   imageUrl?: string;
   secureStorageId?: string;
   detectedSpecs?: TechnicalSpecs;
+  work?: string;
+  operations?: string[];
+  inspectionResult?: string;
+  nextDates?: Record<string,string>;
 }
 
 export interface AIStatus {

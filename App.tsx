@@ -1,3 +1,4 @@
+import { pushPlan } from './services/prevention.js';
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { Screen, User, Car, Invoice, TechnicalSpecs, AppNotification } from './types';
@@ -44,6 +45,20 @@ const App: React.FC = () => {
   const showNotification = (type: NotificationType, title: string, message: string) => {
     setNotification({ isOpen: true, type, title, message });
   };
+
+  useEffect(()=>{
+    if (!user || isSyncing || !isDatabaseReady || user.role==='admin' || !cloud.isConnected()) return;
+    let cancelled=false;
+    const sync=async()=>{
+      const plan=pushPlan(allCars.filter(c=>c.ownerId===user.id),allInvoices);
+      try { await cloud.pushRequest('sync',null,plan); }
+      catch {
+        if (!cancelled) showNotification('info','Rappels à vérifier','Synchronisation des échéances non confirmée. Actualisez le garage pour réessayer.');
+      }
+    };
+    const timer=setTimeout(sync,750);
+    return ()=>{cancelled=true;clearTimeout(timer);};
+  },[user?.id,isSyncing,isDatabaseReady,allCars,allInvoices]);
 
   const performHealthChecks = useCallback((cars: Car[], invoices: Invoice[], email: string, userId: string, existingNotifications: AppNotification[] = []) => {
     cars.forEach(car => {
