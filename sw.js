@@ -1,6 +1,16 @@
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 
+self.addEventListener('push', event => {
+  let payload = {};
+  try { payload = event.data?.json() || {}; } catch {}
+  event.waitUntil(self.registration.showNotification('AutoBook', {
+    body: String(payload.body || 'Un contrôle est à prévoir.').slice(0,200),
+    tag: String(payload.tag || 'autobook-maintenance'),
+    data: {url: self.registration.scope}
+  }));
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   // Au clic, on ouvre l'application ou on la met au premier plan
