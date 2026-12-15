@@ -7,7 +7,8 @@ import { generateVAPIDKeys, sendNotification } from 'web-push';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const scope = process.env.VERCEL_ENV === 'production' ? 'live' : 'preview';
 const prefix = 'autobook/' + scope + '/';
-const labels = {tires:'pression des pneus', oil:'niveau d’huile', fluids:'liquide de refroidissement'};
+import { validDay, names } from './prevention.js';
+const labels = {brakes:'niveau du liquide de frein',tires:'pression des pneus', oil:'niveau d’huile', fluids:'liquide de refroidissement'};
 const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone:'Europe/Paris' });
 export function nextDate(day, kind) {
   const d = new Date(day+'T12:00:00Z');
@@ -62,16 +63,23 @@ export async function deliver(path, day, send, storage=store) {
   if (!row || row.data.lease > Date.now()) return 0;
   const state = row.data;
   const pending = Object.keys(labels).filter(kind=>state.next[kind]<=day);
-  if (!pending.length || !state.devices.length) return 0;
+  const events=(state.events||[]).filter(e=>e.next && e.next<=day);
+  if ((!pending.length && !events.length) || !state.devices.length) return 0;
   state.lease = Date.now()+120000;
   const tag = await storage.write(path,state,row.etag);
-  const payload = JSON.stringify({body:'À contrôler : '+pending.map(k=>labels[k]).join(', ')+'.',tag:'maintenance-'+day});
+  const messages=pending.map(k=>labels[k]);
+  for (const e of events) {
+    const task=e.kind==='tires'?'Pression des pneus':e.kind==='inspection'?'Vérifier le contrôle technique':names[e.kind];
+    messages.push(task+' · '+(e.due>day?'prévu le ':'échéance du ')+e.due.split('-').reverse().join('/'));
+  }
+  const payload=JSON.stringify({body:[...new Set(messages)].join(' · ').slice(0,190),tag:'maintenance-'+day});
+  const batch=digest(JSON.stringify([pending.map(k=>[k,state.next[k]]),events.map(e=>[e.id,e.next])]));
   const retained = [];
   let count = 0;
   for (const device of state.devices) {
     if (!subscription(device.sub)) continue;
     try {
-      const batch=pending.map(k=>state.next[k]).join(':');
+
       if (device.sent !== batch) await send(device.sub,payload);
       device.sent = batch;
       count++;
@@ -81,6 +89,10 @@ export async function deliver(path, day, send, storage=store) {
     retained.push(device);
   }
   if (count === retained.length) for (const kind of pending) state.next[kind]=nextDate(day,kind);
+  if (count === retained.length) for (const e of events) {
+    if (e.kind==='tires') e.next=nextDate(day,'tires');
+    else e.next=e.due>day?e.due:null;
+  }
   state.devices=retained;
   state.lease=0;
   await storage.write(path,state,tag);
@@ -108,10 +120,12 @@ export default async function handler(req,res) {
     if (!secret || actual.length!==expected.length || !timingSafeEqual(expected,actual)) return reply(401);
   } else if (req.method!=='POST') return reply(405);
   if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_STORE_ID) return reply(503,{error:'storage'});
+  let stage='identity';
   try {
     const day=dateFormat.format(new Date());
     const uid=cron ? null : await uidFromToken(auth);
     if (!cron && !uid) return reply(401);
+    stage='keys';
     const keys=await signingKeys();
     const send=(sub,payload)=>sendNotification(sub,payload,{TTL:86400,timeout:6000,
       vapidDetails:{subject:'https://autobook-pro.vercel.app',...keys}});
@@ -128,28 +142,61 @@ export default async function handler(req,res) {
     }
     const {action,sub}=req.body||{};
     const path=prefix+'devices/'+digest(uid)+'.json';
+    stage='read';
     const row=await store.read(path);
     const state=row?.data || {devices:[],next:Object.fromEntries(Object.keys(labels).map(k=>[k,nextDate(day,k)]))};
     const device=subscription(sub);
     const known=device && state.devices.find(d=>d.sub.endpoint===device.endpoint);
     if (action==='status') return reply(200,{key:keys.publicKey,enabled:!!known,scheduled:scope==='live' && !!process.env.CRON_SECRET});
     if (state.lease>Date.now()) return reply(409);
+    if (action==='sync' || action==='enable') {
+      if (action==='sync' && !state.devices.length) return reply(200,{enabled:false});
+      if (Array.isArray(req.body.plan)) {
+        const events=[];
+        for (const item of req.body.plan.slice(0,100)) {
+          if (!Array.isArray(item.events) || typeof item.car!=='string') return reply(400);
+          for (const event of item.events.slice(0,7)) {
+            const {kind,due,alert}=event;
+            if (!Object.hasOwn(names,kind)||!validDay(due)||!validDay(alert)||alert>due) return reply(400);
+            const id=digest(uid+':'+item.car+':'+kind+':'+due);
+            const old=state.events?.find(e=>e.id===id);
+            events.push(old || {id,kind,due,next:alert});
+          }
+        }
+        state.events=events;
+        if (events.some(e=>e.kind==='tires')) delete state.next.tires;
+        else state.next.tires??=nextDate(day,'tires');
+        state.next.brakes??=nextDate(day,'brakes');
+      }
+    }
+    if (action==='sync') {
+      stage='sync';
+      await store.write(path,state,row.etag);
+      return reply(200,{enabled:true});
+    }
     if (action==='remove' && device) {
       if (!known) return reply(200);
       state.devices=state.devices.filter(d=>d!==known);
     } else if (action==='enable' && device) {
-      if (!state.devices.length) state.next=Object.fromEntries(Object.keys(labels).map(k=>[k,nextDate(day,k)]));
+      if (!state.devices.length) for (const k of Object.keys(state.next)) state.next[k]=nextDate(day,k);
       if (!known && state.devices.length>=5) return reply(409);
       if (Date.now()-(state.lastTest||0)<30000) return reply(429);
       state.lastTest=Date.now();
+      stage='reserve';
       const etag=await store.write(path,state,row?.etag);
+      stage='send';
       await send(device,JSON.stringify({body:'Test reçu depuis le serveur AutoBook.',tag:'test-serveur'}));
       if (!known) state.devices.push({sub:device});
       else known.sub=device;
+      stage='confirm';
       await store.write(path,state,etag);
       return reply(200,{enabled:true});
     } else return reply(400);
     await store.write(path,state,row?.etag);
     return reply(200);
-  } catch { return reply(503,{error:'unavailable'}); }
+  } catch (error) {
+    const code=Number(error?.statusCode)||0;
+    console.error('autobook-push',stage,code,error?.name);
+    return reply(503,{error:stage,code});
+  }
 }

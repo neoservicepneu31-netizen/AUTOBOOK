@@ -45,6 +45,7 @@ export function reminderCalendar(now = new Date()) {
   for (const [id, label, rule] of [
     ['pneus','Pression des pneus','DAILY;INTERVAL=15'],
     ['huile','Niveau d’huile','MONTHLY'],
+    ['frein','Liquide de frein','MONTHLY'],
     ['liquide','Liquide de refroidissement','MONTHLY']
   ]) {
     const start = new Date(now);
@@ -73,7 +74,7 @@ export async function checkVehicleHealthAndNotify(car: Car, invoices: Invoice[],
         message:'Date limite prévue le '+d.date, type:'info' as const}))
     ];
     const now = new Date().toISOString();
-    const missing = jobs.filter(j => !notices.some(n=>n.carId===car.id && n.title===j.title && !n.actionDone));
+    const missing = jobs.filter(j => !notices.some(n=>n.carId===car.id && n.title===j.title && (!j.id.startsWith('deadline_') || n.message===j.message) && !n.actionDone));
     if (!missing.length) return;
     void sendLocalNotification('AutoBook · '+car.plate, missing.map(j=>j.title).join(' · '), lock);
     await Promise.all(missing.map(j=>cloud.sendNotification({...j,

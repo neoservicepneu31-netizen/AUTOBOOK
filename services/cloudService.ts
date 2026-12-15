@@ -289,13 +289,16 @@ class CloudConnector {
     }
   }
 
-  public async pushRequest(action:'status'|'enable'|'remove',sub: PushSubscription|null) {
+  public async pushRequest(action:'status'|'enable'|'remove'|'sync',sub: PushSubscription|null,plan?:unknown) {
     const token=await auth?.currentUser?.getIdToken();
     if (!token) throw new Error('auth');
     const result=await fetch('/api/push',{method:'POST',redirect:'error',
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-      body:JSON.stringify({action,sub:sub?.toJSON()}),signal:AbortSignal.timeout(20000)});
-    if (!result.ok) throw new Error(String(result.status));
+      body:JSON.stringify({action,sub:sub?.toJSON(),plan}),signal:AbortSignal.timeout(20000)});
+    if (!result.ok) {
+      const info=await result.json().catch(()=>({}));
+      throw new Error(result.status===429?'429':[result.status,info.error,info.code].join('-'));
+    }
     return await result.json() as {key:string,enabled:boolean,scheduled:boolean};
   }
 
@@ -594,7 +597,7 @@ class CloudConnector {
       // Legacy clients could issue the same check repeatedly before a write was acknowledged.
       const completed = new Map<string, number>();
       const key = (n: AppNotification) => n.carId + ':' + n.title;
-      const periodic = (n: AppNotification) => /^task_/.test(n.id) && /_check_(oil|fluids|tires)_/.test(n.id);
+      const periodic = (n: AppNotification) => /^task_/.test(n.id) && /_check_(oil|fluids|tires|brakes)_/.test(n.id);
       for (const n of rows) {
         if (periodic(n) && n.actionDone) {
           completed.set(key(n), Math.max(completed.get(key(n)) || 0, Date.parse(n.completedAt || n.date)));

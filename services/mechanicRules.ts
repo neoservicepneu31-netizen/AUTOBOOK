@@ -1,3 +1,4 @@
+import { prevention, kinds, dayInParis, shift, validDay } from './prevention.js';
 
 import type { Invoice, Car, AppNotification } from '../types';
 
@@ -38,24 +39,30 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const pendingTasks: {id: string, label: string, severity: 'low' | 'high', basis?: string}[] = [];
   const upcomingDeadlines: MaintenanceStatus['upcomingDeadlines'] = [];
 
+  invoices=invoices.filter(i=>i.carId===car.id && validDay(i.date) && i.date<=dayInParis(today));
+  const plan=prevention(invoices);
+  const tireEvent=plan.find(e=>e.kind==='tires');
   // Only an explicit completion resets each inspection, independently of invoices.
   for (const [id, label, severity] of [
     ['check_tires', 'Vérifier la pression des pneus', 'high'],
     ['check_fluids', 'Vérifier les niveaux (Lave-glace, Refroidissement)', 'low'],
+    ['check_brakes', 'Vérifier le niveau du liquide de frein', 'low'],
     ['check_oil', "Vérifier le niveau d'huile moteur", 'high']
   ] as const) {
     const history = notifications.filter(n => n.carId === car.id && n.title === label && n.actionDone);
     const latest = Math.max(...history.map(n => Date.parse((n as AppNotification & {completedAt?: string}).completedAt || n.date)).filter(Number.isFinite));
     const due = new Date(Number.isFinite(latest) ? latest : car.firstRegistrationDate + 'T00:00:00');
     due.setHours(0,0,0,0);
-    if (id === 'check_tires') due.setDate(due.getDate()+15);
+    if (id === 'check_tires' && tireEvent && (!Number.isFinite(latest) || dayInParis(new Date(latest))<tireEvent.due)) {
+      due.setTime(new Date(tireEvent.due+'T00:00:00').getTime());
+    } else if (id === 'check_tires') due.setDate(due.getDate()+15);
     else {
       const day = due.getDate();
       due.setMonth(due.getMonth()+2, 0);
       due.setDate(Math.min(day,due.getDate()));
     }
     if (today >= due) pendingTasks.push({ id, label, severity,
-      basis: (id === 'check_tires' ? 'Tous les 15 jours' : 'Chaque mois') + ' · Validez après contrôle.' });
+      basis: (id === 'check_tires' ? (tireEvent?'Montage du '+tireEvent.invoice.date:'Tous les 15 jours') : 'Chaque mois') + ' · Validez après contrôle.' });
   }
 
   const make = car.name.split(' ')[0].toUpperCase();
@@ -77,14 +84,17 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   if (currentKm > 200000) healthScore -= 10;
 
   // Impact entretien (Révision)
-  const lastRevision = invoices
-    .filter(i => /révision|vidange|entretien|revision/i.test(i.title.toLowerCase()))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+  const oil=plan.find(e=>e.kind==='oilChange');
+  const lastRevision=oil?.invoice as Invoice|undefined;
+  for (const e of plan) {
+    if (e.kind==='tires'||e.kind==='inspection'||e.alert>dayInParis(today)) continue;
+    if (e.due>dayInParis(today)) upcomingDeadlines.push({id:e.kind+'_'+e.due,label:e.label,date:e.due.split('-').reverse().join('/'),type:'REVISION'});
+    else if (e.kind!=='oilChange') pendingTasks.push({id:e.kind+'_'+e.due,label:e.label+' · '+e.due,severity:'low',basis:'Échéance indiquée sur la facture'});
+  }
 
   if (lastRevision) {
     const revDate = new Date(lastRevision.date);
-    const nextRevisionDate = new Date(revDate);
-    nextRevisionDate.setFullYear(nextRevisionDate.getFullYear() + 1); 
+    const nextRevisionDate = new Date(oil!.due+"T00:00:00"); 
     
     const kmSinceRevision = currentKm - lastRevision.km;
     const timeToNextRev = nextRevisionDate.getTime() - today.getTime();
@@ -94,8 +104,8 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
       healthScore -= 15;
       alerts.push("REVISION_DUE");
       pendingTasks.push({
-        id: 'rev_due', 
-        label: `Révision ${make} à effectuer`, 
+        id: 'rev_due_'+oil!.due, 
+        label: 'Vidange '+make+' · '+oil!.due,
         severity: 'high',
         basis: `Dernière faite le ${revDate.toLocaleDateString()} (${kmSinceRevision.toLocaleString()} km parcourus)`
       });
@@ -108,10 +118,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   }
 
   // Impact Pneus
-  const lastTireChange = invoices
-    .filter(i => /pneu|pneumatique|tire|montage/i.test(i.title.toLowerCase()) && i.price > 100)
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
-
+  const lastTireChange=tireEvent?.invoice;
   let wearPercentage = 0;
   let mileageSinceChange = lastTireChange ? currentKm - lastTireChange.km : currentKm;
   wearPercentage = Math.min(100, Math.round((mileageSinceChange / BASE_RULES.TIRE_LIFESPAN_KM) * 100));
@@ -119,25 +126,27 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   if (wearPercentage > 80) healthScore -= 10;
 
   // Impact Contrôle Technique
-  const lastCT = invoices
-    .filter(i => /contr[oô]le technique|ct\b|visite technique/i.test(i.title.toLowerCase()))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
-
-  const nextCTDate = calculateNextCT(car.firstRegistrationDate, invoices);
-  const diffTimeCT = nextCTDate.getTime() - today.getTime();
-  const diffDaysCT = Math.ceil(diffTimeCT / (1000 * 60 * 60 * 24));
-
-  if (diffDaysCT < 0) {
-    healthScore -= 30;
-    alerts.push("CT_EXPIRED");
-    pendingTasks.push({id: 'ct_crit', label: 'Contrôle Technique PÉRIMÉ', severity: 'high', basis: `Date limite : ${nextCTDate.toLocaleDateString()}`});
-  } else if (diffDaysCT < 30) {
-    upcomingDeadlines.push({id: 'ct_soon', label: 'Contrôle Technique', date: nextCTDate.toLocaleDateString(), type: 'CT'});
+  const ct=plan.find(e=>e.kind==='inspection');
+  const lastCT=ct?.invoice;
+  const first=validDay(car.firstRegistrationDate)?shift(car.firstRegistrationDate,48):null;
+  const ctDue=ct?.due||first;
+  const ctLabel=ct?.label||'Premier contrôle technique';
+  const dateCT=ctDue?ctDue.split('-').reverse().join('/'):'À vérifier';
+  if (!ct || ct.estimate) {
+    if (!ctDue || ctDue<=dayInParis(today) || ct?.estimate)
+      pendingTasks.push({id:'ct_verify_'+(ctDue||'unknown'),label:'Contrôle technique · vérifier le procès-verbal',severity:'low',basis:'Validité à confirmer sur le document.'});
+  }
+  if (ctDue && ctDue<=dayInParis(today) && ct && !ct.estimate) {
+    healthScore-=30;
+    alerts.push('CT_EXPIRED');
+    pendingTasks.push({id:'ct_crit_'+ctDue,label:'Contrôle technique à renouveler · '+dateCT,severity:'high',basis:'Échéance du '+dateCT});
+  } else if (ctDue && ctDue>dayInParis(today) && shift(ctDue,0,-30)<=dayInParis(today)) {
+    upcomingDeadlines.push({id:'ct_soon_'+ctDue,label:ctLabel,date:dateCT,type:'CT'});
   }
 
   // Impact Courroie de Distribution
   const lastTimingBelt = invoices
-    .filter(i => /courroie|distribution|timing belt/i.test(i.title.toLowerCase()))
+    .filter(i => kinds(i).includes('belt'))
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
 
   const timingBeltIntervalKm = car.specs?.timingBeltIntervalKm || BASE_RULES.TIMING_BELT_KM;
@@ -192,10 +201,10 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const allDetectedParts: {name: string, date: string, km: number, ref?: string}[] = [];
   invoices.forEach(inv => {
     if (inv.detectedSpecs) {
-      if (inv.detectedSpecs.mechanicalParts) {
+      if (Array.isArray(inv.detectedSpecs.mechanicalParts)) {
         inv.detectedSpecs.mechanicalParts.forEach(p => allDetectedParts.push({ name: p, date: inv.date, km: inv.km }));
       }
-      if (inv.detectedSpecs.filterRefs) {
+      if (Array.isArray(inv.detectedSpecs.filterRefs)) {
         inv.detectedSpecs.filterRefs.forEach(f => allDetectedParts.push({ name: 'Filtre', ref: f, date: inv.date, km: inv.km }));
       }
       if (inv.detectedSpecs.oilViscosity) {
@@ -217,10 +226,10 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   });
 
   const filteredUpcomingDeadlines = upcomingDeadlines.map(deadline => {
-    const relevantNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && !n.actionDone && !n.read);
+    const relevantNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && n.message.includes(deadline.date) && !n.actionDone && !n.read);
     return relevantNotif ? { ...deadline, notificationId: relevantNotif.id } : deadline;
   }).filter(deadline => {
-    const doneNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && (n.actionDone || n.read));
+    const doneNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && n.message.includes(deadline.date) && (n.actionDone || n.read));
     return !doneNotif;
   });
 
@@ -238,7 +247,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   return { 
     status, 
     message, 
-    nextDeadline: nextCTDate.toLocaleDateString(), 
+    nextDeadline: (!ct&&ctDue&&ctDue<=dayInParis(today))?'À vérifier':dateCT+(ct?.estimate?' (à confirmer)':''), 
     alerts,
     pendingTasks: filteredPendingTasks,
     upcomingDeadlines: filteredUpcomingDeadlines,
@@ -255,27 +264,3 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   };
 };
 
-const calculateNextCT = (firstRegDateStr: string, invoices: Invoice[]): Date => {
-  const firstReg = new Date(firstRegDateStr);
-  const lastCT = invoices
-    .filter(i => /contr[oô]le technique|ct\b|visite technique/i.test(i.title.toLowerCase()))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
-
-  if (lastCT) {
-    const next = new Date(lastCT.date);
-    next.setFullYear(next.getFullYear() + 2);
-    return next;
-  }
-
-  const firstCT = new Date(firstReg);
-  firstCT.setFullYear(firstCT.getFullYear() + 4);
-  const today = new Date();
-  if (today > firstCT) {
-      let estimatedNext = new Date(firstCT);
-      while(estimatedNext < today) {
-          estimatedNext.setFullYear(estimatedNext.getFullYear() + 2);
-      }
-      return estimatedNext;
-  }
-  return firstCT;
-};
