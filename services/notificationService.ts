@@ -23,114 +23,65 @@ export const requestNotificationPermission = async (): Promise<boolean> => {
 /**
  * Envoie une notification système native
  */
-export const sendLocalNotification = async (title: string, body: string) => {
-  if (Notification.permission !== "granted") return;
-
+export async function sendLocalNotification(title: string, body: string, tag = 'autobook-test') {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
   try {
-    if ("serviceWorker" in navigator) {
-      const registration = await navigator.serviceWorker.ready;
-      if (registration) {
-        registration.showNotification(title, {
-          body: body,
-          icon: 'https://cdn-icons-png.flaticon.com/512/3202/3202926.png',
-          badge: 'https://cdn-icons-png.flaticon.com/512/3202/3202926.png',
-          vibrate: [200, 100, 200],
-          tag: 'autobook-alert',
-          renotify: true,
-        } as any);
-        return;
+    if (navigator.serviceWorker) {
+      const reg = await Promise.race([navigator.serviceWorker.ready,
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 3000))]);
+      if (reg) {
+        await reg.showNotification(title, {body, tag});
+        return true;
       }
     }
-    new Notification(title, { body });
-  } catch (e) {
-    console.warn("Notification error:", e);
+    new Notification(title, {body, tag});
+    return true;
+  } catch { return false; }
+}
+
+export function reminderCalendar(now = new Date()) {
+  const stamp = now.toISOString().replace(/[-:]/g,'').slice(0,15)+'Z';
+  const lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//AutoBook//Entretien//FR'];
+  for (const [id, label, rule] of [
+    ['pneus','Pression des pneus','DAILY;INTERVAL=15'],
+    ['huile','Niveau d’huile','MONTHLY'],
+    ['frein','Liquide de frein','MONTHLY'],
+    ['liquide','Liquide de refroidissement','MONTHLY']
+  ]) {
+    const start = new Date(now);
+    if (id === 'pneus') start.setDate(start.getDate()+15);
+    else start.setMonth(start.getMonth()+1, Math.min(28,start.getDate()));
+    const day = [start.getFullYear(),start.getMonth()+1,start.getDate()].map(x=>String(x).padStart(2,'0')).join('');
+    lines.push('BEGIN:VEVENT','UID:'+id+'@autobook.local','DTSTAMP:'+stamp,
+      'DTSTART:'+day+'T090000','DURATION:PT10M','RRULE:FREQ='+rule,
+      'SUMMARY:AutoBook - '+label,'BEGIN:VALARM','ACTION:DISPLAY','TRIGGER:PT0S',
+      'DESCRIPTION:AutoBook - '+label,'END:VALARM','END:VEVENT');
   }
-};
+  return [...lines,'END:VCALENDAR',''].join('\r\n');
+}
 
-/**
- * Simule l'envoi d'un email de rappel via le Cloud
- */
-export const simulateCloudEmail = (email: string, carName: string, reason: string, tasks: string[]) => {
-  const taskList = tasks.length > 0 ? `\n\nActions requises :\n- ${tasks.join('\n- ')}` : "";
-  console.log(`[IA PROACTIVE EMAIL] Destinataire: ${email}\nObjet: Entretien de votre ${carName}\nContenu: ${reason}${taskList}`);
-};
-
-/**
- * Vérifie l'état d'un véhicule et envoie une alerte si nécessaire
- */
-export const checkVehicleHealthAndNotify = async (car: Car, invoices: Invoice[], userEmail: string, userId: string, existingNotifications: AppNotification[] = []) => {
-  const health = calculateMaintenanceStatus(car, invoices, existingNotifications);
-  
-  // Récupération de toutes les tâches
-  const allTasks = [
-    ...health.pendingTasks.map(t => t.label),
-    ...health.upcomingDeadlines.map(d => `${d.label} (${d.date})`)
-  ];
-
-  if (allTasks.length > 0) {
-    const hasCritical = health.status === 'critical';
-    const alertType = hasCritical ? 'critical' : 'proactive';
-    const lastAlertKey = `last_alert_${car.id}_${alertType}`;
-    const lastAlertTime = localStorage.getItem(lastAlertKey);
-    const now = Date.now();
-
-    // Fréquence d'alerte : 24h pour critique, 48h pour informatif
-    const interval = hasCritical ? 24 : 48;
-    if (!lastAlertTime || (now - parseInt(lastAlertTime)) > interval * 60 * 60 * 1000) {
-      // Filter out tasks that have a corresponding "Done" notification recently
-      const pendingTasksToSend = health.pendingTasks.filter(task => {
-        const existing = existingNotifications.find(n => n.carId === car.id && n.title === task.label);
-        return !existing || (!existing.actionDone && !existing.read);
-      });
-
-      const deadlinesToSend = health.upcomingDeadlines.filter(deadline => {
-        const existing = existingNotifications.find(n => n.carId === car.id && n.title.includes(deadline.label));
-        return !existing || (!existing.actionDone && !existing.read);
-      });
-
-      if (pendingTasksToSend.length === 0 && deadlinesToSend.length === 0) return;
-
-      // Send a summary local notification
-      let summaryTitle = hasCritical ? `🚨 ALERTE ENTRETIEN : ${car.plate}` : `📅 RAPPEL AUTOBOOK : ${car.plate}`;
-      let summaryBody = `Vous avez ${pendingTasksToSend.length + deadlinesToSend.length} interventions à prévoir pour votre sécurité.`;
-      
-      await sendLocalNotification(summaryTitle, summaryBody);
-      simulateCloudEmail(userEmail, car.name, summaryBody, allTasks);
-      
-      // Create separate persistent notifications for each task
-      for (const task of pendingTasksToSend) {
-        const notification: AppNotification = {
-          id: `task_${car.id}_${task.id}_${now}`,
-          userId: userId,
-          title: task.label,
-          message: task.basis || "Intervention recommandée pour la longévité de votre véhicule.",
-          type: task.severity === 'high' ? 'error' : 'warning',
-          date: new Date().toISOString(),
-          read: false,
-          carId: car.id,
-          actionRequired: true,
-          actionDone: false
-        };
-        await cloud.sendNotification(notification);
-      }
-
-      for (const deadline of deadlinesToSend) {
-        const notification: AppNotification = {
-          id: `deadline_${car.id}_${deadline.id}_${now}`,
-          userId: userId,
-          title: `Échéance : ${deadline.label}`,
-          message: `Date limite prévue : ${deadline.date}. Anticipez pour éviter les mauvaises surprises.`,
-          type: 'info',
-          date: new Date().toISOString(),
-          read: false,
-          carId: car.id,
-          actionRequired: true,
-          actionDone: false
-        };
-        await cloud.sendNotification(notification);
-      }
-
-      localStorage.setItem(lastAlertKey, now.toString());
-    }
-  }
-};
+const busy = new Set<string>();
+export async function checkVehicleHealthAndNotify(car: Car, invoices: Invoice[], _email: string, userId: string, notices: AppNotification[] = []) {
+  const lock = userId + ':' + car.id;
+  if (busy.has(lock)) return;
+  busy.add(lock);
+  try {
+    const health = calculateMaintenanceStatus(car, invoices, notices);
+    const jobs = [
+      ...health.pendingTasks.map(t => ({id:'task_'+t.id, title:t.label, message:t.basis || 'Entretien à prévoir',
+        type:t.severity === 'high' ? 'error' as const : 'warning' as const})),
+      ...health.upcomingDeadlines.map(d => ({id:'deadline_'+d.id, title:'Échéance : '+d.label,
+        message:'Date limite prévue le '+d.date, type:'info' as const}))
+    ];
+    const now = new Date().toISOString();
+    const missing = jobs.filter(j => !notices.some(n=>n.carId===car.id && n.title===j.title && (!j.id.startsWith('deadline_') || n.message===j.message) && !n.actionDone));
+    if (!missing.length) return;
+    void sendLocalNotification('AutoBook · '+car.plate, missing.map(j=>j.title).join(' · '), lock);
+    await Promise.all(missing.map(j=>cloud.sendNotification({...j,
+      id:j.id+'_'+userId+'_'+car.id+'_'+now.slice(0,10), userId, carId:car.id,
+      date:now, read:false, actionRequired:true, actionDone:false
+    })));
+  } catch (error) {
+    console.warn('Rappels indisponibles',error);
+  } finally { busy.delete(lock); }
+}

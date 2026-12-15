@@ -1,3 +1,4 @@
+import { names, validDay, dayInParis, prevention } from '../services/prevention.js';
 
 import React, { useState, useEffect } from 'react';
 import { Invoice, TechnicalSpecs } from '../types';
@@ -6,7 +7,7 @@ import { analyzeInvoiceImage, processFile } from '../services/geminiService';
 
 interface AddInvoiceScreenProps {
   carId: string;
-  onSave: (invoice: Invoice, detectedSpecs?: TechnicalSpecs) => void;
+  onSave: (invoice: Invoice, detectedSpecs?: TechnicalSpecs) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -18,6 +19,10 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   const [persistentImage, setPersistentImage] = useState<string | null>(null);
   const [detectedSpecs, setDetectedSpecs] = useState<TechnicalSpecs | undefined>(undefined);
 
+  const [work,setWork]=useState('');
+  const [operations,setOperations]=useState<string[]>([]);
+  const [inspectionResult,setResult]=useState('unknown');
+  const [nextDates,setNextDates]=useState<Record<string,string>>({});
   const [formData, setFormData] = useState({
     title: '',
     date: new Date().toISOString().split('T')[0],
@@ -29,10 +34,15 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   const [highlightKm, setHighlightKm] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const draftId = React.useRef<string | null>(null);
+  const submitting = React.useRef(false);
 
   const performAnalysis = async (base64DataUrl: string, mime: string) => {
     setIsAnalyzing(true);
     setIsSuccess(false);
+    setOperations([]); setWork(''); setNextDates({}); setResult('unknown'); setDetectedSpecs(undefined);
+    setFormData({title:'',date:'',km:'',price:'',volume:''});
     setAnalysisError(null);
     setHighlightKm(false);
 
@@ -42,10 +52,14 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
       
       if (result) {
         setIsSuccess(true);
+        setOperations(Object.keys(names).filter(k=>Array.isArray(result.operations)&&result.operations.includes(k)));
+        setWork(typeof result.work==='string'?result.work.slice(0,2000):'');
+        setResult(['favorable','unfavorable'].includes(result.inspectionResult)?result.inspectionResult:'unknown');
+        setNextDates(Object.fromEntries(Object.keys(names).filter(k=>validDay(result.nextDates?.[k])).map(k=>[k,result.nextDates[k]])));
         setActiveTab(result.type === 'fuel' ? 'fuel' : 'maintenance');
         setFormData({
           title: result.title || '',
-          date: result.date || new Date().toISOString().split('T')[0],
+          date: validDay(result.date)?result.date:'',
           km: result.km?.toString() || '',
           price: result.price?.toString() || '',
           volume: result.volume?.toString() || ''
@@ -75,6 +89,8 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
 
     try {
       const base64DataUrl = await processFile(file);
+      draftId.current = null;
+      setSaveFailed(false);
       setPersistentImage(base64DataUrl);
       await performAnalysis(base64DataUrl, mime);
     } catch (error: any) {
@@ -85,15 +101,20 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
     }
   };
 
+  const invalidDate=!validDay(formData.date)||formData.date>dayInParis()||
+    (activeTab==='maintenance'&&operations.some(k=>k!=='tires'&&nextDates[k]&&nextDates[k]<=formData.date));
   const handleSubmit = async () => {
-    if (!carId || !formData.km || isSubmitting) {
+    if (invalidDate || submitting.current || isAnalyzing || !persistentImage) return;
+    if (!carId || !formData.km) {
       setHighlightKm(true);
       return;
     }
+    submitting.current = true;
+    setSaveFailed(false);
     setIsSubmitting(true);
     try {
       const newInvoice: Invoice = {
-        id: Date.now().toString(),
+        id: draftId.current ??= crypto.randomUUID(),
         carId,
         type: activeTab,
         title: formData.title || (activeTab === 'fuel' ? 'Plein Carburant' : 'Entretien'),
@@ -102,11 +123,13 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
         price: parseFloat(formData.price) || 0,
         volume: activeTab === 'fuel' ? parseFloat(formData.volume) || 0 : undefined,
         imageUrl: persistentImage || undefined,
-        detectedSpecs
+        ...(activeTab==='maintenance'?{work,operations,inspectionResult,nextDates,detectedSpecs}:{})
       };
       await onSave(newInvoice, detectedSpecs);
-    } catch (e) {
-      console.error("Submit error", e);
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      submitting.current = false;
       setIsSubmitting(false);
     }
   };
@@ -116,12 +139,12 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   return (
     <div className="fixed inset-0 bg-nsp-bg flex flex-col z-[100] overflow-hidden min-h-[100dvh]">
       <div className="p-4 flex items-center justify-between bg-nsp-card border-b border-nsp-border shrink-0 pt-safe-top">
-        <button onClick={onCancel} className="text-nsp-sub p-2"><X size={24} /></button>
+        <button disabled={isSubmitting} onClick={onCancel} className="text-nsp-sub p-2"><X size={24} /></button>
         <h2 className="text-sm font-black text-white uppercase tracking-widest">Scanner un document</h2>
         <div className="w-6"></div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-6 pb-40">
+      <div inert={isSubmitting} className="flex-1 overflow-y-auto p-4 space-y-6 pb-56">
         <div className="flex bg-nsp-input p-1 rounded-2xl">
           <button onClick={() => setActiveTab('maintenance')} className={`flex-1 py-4 rounded-xl flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-widest transition-all ${activeTab === 'maintenance' ? 'bg-nsp-primary text-white' : 'text-gray-500'}`}><Wrench size={16} /> Maintenance</button>
           <button onClick={() => setActiveTab('fuel')} className={`flex-1 py-4 rounded-xl flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-widest transition-all ${activeTab === 'fuel' ? 'bg-nsp-primary text-white' : 'text-gray-500'}`}><Fuel size={16} /> Carburant</button>
@@ -205,6 +228,23 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
               <input type="text" className="w-full bg-nsp-input border border-white/5 rounded-xl px-4 py-3.5 text-white font-bold text-sm focus:border-nsp-primary outline-none" value={formData.title} onChange={e => setFormData({...formData, title: e.target.value})} placeholder="Garage..." />
             </div>
 
+            {activeTab==='maintenance' && persistentImage && !isAnalyzing && <section className="space-y-3 text-white text-xs">
+              <label className="block">Travaux réalisés · à vérifier
+                <textarea className="mt-1 p-3 w-full rounded-xl bg-nsp-input" rows={3} value={work} onChange={e=>setWork(e.target.value)}/>
+              </label>
+              <p>Confirmez les opérations réalisées. Décochez les travaux seulement préconisés.</p>
+              {Object.entries(names).map(([k,label])=><div key={k}>
+                <label className="flex items-center gap-2 py-1"><input type="checkbox" checked={operations.includes(k)} onChange={e=>setOperations(e.target.checked?[...operations,k]:operations.filter(v=>v!==k))}/>{label}</label>
+                {operations.includes(k)&&k==='inspection'&&<select aria-label="Résultat du contrôle" className="p-2 bg-nsp-input w-full" value={inspectionResult} onChange={e=>setResult(e.target.value)}>
+                  <option value="unknown">Résultat à confirmer</option><option value="favorable">Favorable</option><option value="unfavorable">Défavorable ou contre-visite</option>
+                </select>}
+                {operations.includes(k)&&k!=='tires'&&<label className="block text-gray-300">Prochaine échéance indiquée, si connue
+                  <input type="date" className="w-full rounded-lg bg-nsp-input p-2 [color-scheme:dark]" value={nextDates[k]||''} onChange={e=>setNextDates({...nextDates,[k]:e.target.value})}/>
+                </label>}
+              </div>)}
+              {!invalidDate && prevention([{type:'maintenance',date:formData.date,operations,inspectionResult,nextDates}]).map(e=><p className="text-green-300" key={e.kind}>{e.label} · rappel le {e.alert.split('-').reverse().join('/')} · échéance {e.due.split('-').reverse().join('/')}{e.estimate?' à vérifier sur le document':''}</p>)}
+            </section>}
+            {invalidDate && !isAnalyzing && <p className="text-orange-300 text-xs">Vérifiez la date des travaux et les prochaines échéances avant archivage.</p>}
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2">
                 <label className={`text-[9px] font-black uppercase mb-1.5 ml-1 block tracking-widest ${highlightKm ? 'text-nsp-primary' : 'text-gray-500'}`}>Kilométrage {highlightKm && "(Saisie requise)"}</label>
@@ -249,9 +289,15 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
       </div>
 
       <div className="p-6 bg-nsp-card border-t border-nsp-border fixed bottom-0 w-full pb-safe-bottom z-[110]">
+        {saveFailed && persistentImage && (
+          <p role="alert" className="mb-3 text-sm text-amber-300">
+            Archivage non confirmé. Votre document reste sur cet écran. Vérifiez la connexion
+            et l’espace disponible, puis réessayez sans refaire le scan.
+          </p>
+        )}
         <button 
           onClick={handleSubmit} 
-          disabled={isAnalyzing || isSubmitting || !persistentImage || !formData.km} 
+          disabled={invalidDate || isAnalyzing || isSubmitting || !persistentImage || !formData.km} 
           className="w-full bg-nsp-primary text-white font-black py-5 rounded-[2rem] text-[11px] uppercase tracking-[0.2em] shadow-xl disabled:opacity-50 active:scale-95 transition-all flex items-center justify-center gap-2"
         >
           {isAnalyzing ? (
@@ -267,7 +313,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
           ) : !formData.km ? (
             'Kilométrage Requis'
           ) : (
-            'ARCHIVER LA PIÈCE'
+            saveFailed ? 'RÉESSAYER' : 'ARCHIVER LA PIÈCE'
           )}
         </button>
       </div>

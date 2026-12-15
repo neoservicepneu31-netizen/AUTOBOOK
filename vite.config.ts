@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 // Fix: Import process as a default export from node:process to avoid issues with named exports in some environments
@@ -13,7 +14,14 @@ export default defineConfig(({ mode }) => {
   const apiKey = env.API_KEY || process.env.API_KEY;
 
   return {
-    plugins: [react()],
+    plugins: [react(), {
+      name: 'autobook-worker',
+      generateBundle() {
+        for (const fileName of ['sw.js', 'manifest.json']) {
+          this.emitFile({ type: 'asset', fileName, source: readFileSync(fileName) });
+        }
+      }
+    }],
     server: {
       hmr: false,
     },

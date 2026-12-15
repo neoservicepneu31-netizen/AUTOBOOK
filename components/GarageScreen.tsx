@@ -1,8 +1,9 @@
+import { pushPlan } from '../services/prevention.js';
 
 import React, { useState, useEffect } from 'react';
 import { Car, User, NewsArticle, Invoice, AppNotification } from '../types';
 import { Plus, Car as CarIcon, Bike, ChevronRight, LogOut, Newspaper, X, ArrowRight, FolderOpen, DownloadCloud, ShieldCheck, Zap, Bell, BellRing, ShieldAlert, RefreshCw, Trash2 } from 'lucide-react';
-import { requestNotificationPermission, checkVehicleHealthAndNotify } from '../services/notificationService';
+import { reminderCalendar, sendLocalNotification, requestNotificationPermission, checkVehicleHealthAndNotify } from '../services/notificationService';
 import { calculateMaintenanceStatus } from '../services/mechanicRules';
 import { cloud } from '../services/cloudService';
 import { GarageNotificationsModal } from './GarageNotificationsModal';
@@ -95,31 +96,139 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       setShowNotifyPrompt(true);
     }
     
-    // Listen to Firestore notifications
-    const unsubscribe = cloud.listenToUserNotifications(user.id, (notifs) => {
+    let current: AppNotification[] | null = null;
+    const run = () => {
+      if (!current) return;
+      for (const car of cars) void checkVehicleHealthAndNotify(car, invoices.filter(i=>i.carId===car.id), user.email, user.id, current);
+    };
+    const unsubscribe = cloud.listenToUserNotifications(user.id, notifs => {
       setNotifications(notifs);
-      
-      // Trigger health checks only after we have notifications to avoid duplicates
-      cars.forEach(car => {
-        const carInvoices = invoices.filter(i => i.carId === car.id);
-        checkVehicleHealthAndNotify(car, carInvoices, user.email, user.id, notifs);
-      });
+      current = notifs;
+      run();
     });
-
+    const timer = window.setInterval(run, 60000);
+    window.addEventListener('focus', run);
     return () => {
-      if (unsubscribe) unsubscribe();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', run);
+      unsubscribe?.();
     };
   }, [cars, invoices, user.email, user.id]);
 
   const handleEnableNotifications = async () => {
-    const granted = await requestNotificationPermission();
-    if (granted) {
-      setShowNotifyPrompt(false);
-      onNotify('success', 'Notifications', "✅ Alertes activées ! Vous recevrez désormais vos rappels de révision et contrôle technique.");
-    }
+    const granted = await requestNotificationPermission().catch(()=>false);
+    setShowNotifyPrompt(false);
+    const sent = granted && await sendLocalNotification('AutoBook', 'Test des rappels sur cet appareil');
+    onNotify(sent ? 'success' : 'info', 'Notifications', sent ?
+      'Test transmis au système. Vérifiez son affichage sur cet appareil.' :
+      'Notifications indisponibles. Vérifiez les autorisations ou utilisez votre agenda.');
   };
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const [pushState, setPushState] = useState<'loading'|'off'|'on'|'unsupported'|'offline'>('loading');
+  const [pushBusy, setPushBusy] = useState(false);
+  const [scheduled, setScheduled] = useState(false);
+  const pushSupported = typeof Notification !== 'undefined' && 'PushManager' in window && 'serviceWorker' in navigator;
+  const getWorker = () => Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error('worker')),8000))
+  ]);
+
+  useEffect(() => {
+    let disposed = false;
+    if (!pushSupported) { setPushState('unsupported'); return; }
+    (async()=>{
+      const reg = await getWorker();
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) { if (!disposed) setPushState('off'); return; }
+      const result = await cloud.pushRequest('status',sub);
+      if (!disposed) {setScheduled(result.scheduled);setPushState(result.enabled?'on':'off');}
+    })().catch(()=>{if (!disposed) setPushState('offline');});
+    return ()=>{disposed=true;};
+  }, [user.id]);
+
+  const received = React.useRef(false);
+  useEffect(()=>{
+    if (!pushSupported) return;
+    const listener=(e:MessageEvent)=>{
+      if(e.data?.type==='AUTOBOOK_PUSH_RECEIVED') {
+        received.current=true;
+        onNotify('success','Test reçu','Cet appareil a reçu le message du serveur et demandé son affichage au système.');
+      }
+    };
+    navigator.serviceWorker.addEventListener('message',listener);
+    return ()=>navigator.serviceWorker.removeEventListener('message',listener);
+  },[pushSupported,onNotify]);
+
+  const managePush = async (remove=false) => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    let created: PushSubscription|null=null;
+    try {
+      if (!remove && !(await requestNotificationPermission())) {
+        onNotify('info','Autorisation nécessaire','Autorisez les notifications dans les réglages de cet appareil.');
+        return;
+      }
+      const reg=await getWorker();
+      let sub=await reg.pushManager.getSubscription();
+      if (remove) {
+        if (sub) {
+          await cloud.pushRequest('remove',sub);
+          await sub.unsubscribe().catch(()=>false);
+        }
+        setPushState('off');
+        onNotify('success','Rappels désactivés','Cet appareil est retiré des envois du serveur.');
+        return;
+      }
+      const status=await cloud.pushRequest('status',sub);
+      setScheduled(status.scheduled);
+      const plan=pushPlan(cars.filter(c=>c.ownerId===user.id),invoices);
+      received.current=false;
+      for(let attempt=0;attempt<2;attempt++){
+        if (!status.enabled || attempt===1) {
+          if (sub) await sub.unsubscribe();
+          const key=Uint8Array.from(atob(status.key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+          sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+          created=sub;
+        }
+        try {
+          await cloud.pushRequest('enable',sub,plan);
+          break;
+        } catch(error) {
+          if (!(error instanceof Error) || !error.message.startsWith('410-expired-')) throw error;
+          setPushState('off');
+          if (attempt===1) throw error;
+        }
+      }
+      created=null;
+      setPushState('on');
+      if(!received.current) onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
+    } catch (e) {
+      if (created) await created.unsubscribe().catch(()=>false);
+      onNotify('error','Rappels',e instanceof Error && e.message.startsWith('410-expired-')?'Le service a refusé cet abonnement. Fermez puis rouvrez le navigateur et réessayez.':e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
+        'Activation non confirmée. Vérifiez la connexion et les autorisations. '+(e instanceof Error && /^[0-9]{3}-[a-z]+-\d*$/.test(e.message)?e.message:''));
+    } finally {setPushBusy(false);}
+  };
+
+  const downloadCalendar = () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([reminderCalendar()], {type:'text/calendar;charset=utf-8'}));
+    link.download = 'AutoBook.ics';
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  };
+
+  const visibleNotices = React.useMemo(()=>{
+    const active=new Map<string,ReturnType<typeof calculateMaintenanceStatus>>(cars.map(car=>[car.id,calculateMaintenanceStatus(car,invoices.filter(i=>i.carId===car.id),notifications)] as const));
+    return notifications.filter(n=>{
+      if(n.actionDone) return false;
+      if(!n.carId || !/^(task|deadline)_/.test(n.id)) return true;
+      const health=active.get(n.carId);
+      if(!health) return false;
+      if(n.id.startsWith('deadline_')) return health.upcomingDeadlines.some(d=>n.title.includes(d.label)&&n.message.includes(d.date));
+      return health.pendingTasks.some(t=>t.label===n.title);
+    });
+  },[cars,invoices,notifications]);
+  const unreadCount = visibleNotices.filter(n => !n.read).length;
 
   return (
     <div className="min-h-full bg-nsp-bg flex flex-col pb-20">
@@ -169,18 +278,27 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       </div>
 
       <div className="flex-1 p-6 space-y-10 overflow-y-auto">
-        {showNotifyPrompt && (
-          <div className="bg-nsp-primary/10 border border-nsp-primary/30 p-5 rounded-[2.5rem] flex items-center gap-4 animate-bounce-subtle">
-             <div className="p-3 bg-nsp-primary rounded-2xl text-white">
-                <BellRing size={24} />
-             </div>
-             <div className="flex-1">
-                <h4 className="text-white font-black text-[10px] uppercase tracking-widest">Activer les alertes ?</h4>
-                <p className="text-gray-500 text-[9px] font-medium leading-tight mt-1">Ne ratez plus vos contrôles techniques et révisions constructeur.</p>
-             </div>
-             <button onClick={handleEnableNotifications} className="bg-white text-black px-4 py-2.5 rounded-xl font-black text-[9px] uppercase shadow-lg active:scale-95">ACTIVER</button>
+        <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
+          <h4 className="font-bold">Rappels d’entretien</h4>
+          <p className="text-sm">Pression un mois après montage puis tous les 15 jours. Huile, liquide de frein et refroidissement chaque mois.</p>
+          <p className="text-xs text-gray-300">Vidange à J−15 et contrôle technique à J−30 selon les factures. Vérifiez les dates du constructeur et du procès-verbal. L’agenda exporte seulement les contrôles réguliers.</p>
+          {pushState==='unsupported' ? <p className="text-sm">Sur iPhone, ajoutez AutoBook à l’écran d’accueil depuis Safari puis ouvrez son icône. Sinon, utilisez un navigateur compatible ou votre agenda.</p> :
+          <div className="space-y-2">
+            <p className="text-sm" role="status">{pushState==='loading'?'Vérification de cet appareil…':pushState==='on'?
+              (scheduled?'Rappels activés, même application fermée.':'Abonnement de test · envoi automatique inactif.'):
+              pushState==='offline'?'État de l’abonnement indisponible.':'Rappels à distance désactivés sur cet appareil.'}</p>
+            <p className="text-xs text-gray-300">En activant, vous acceptez un test immédiat et le stockage privé de votre abonnement, des types de contrôle et des dates. Les factures restent dans le dossier. La déconnexion retire cet appareil.</p>
+            <button disabled={pushBusy || pushState==='loading'} onClick={()=>managePush()} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold disabled:opacity-50">
+              {pushBusy?'En cours…':pushState==='on'?'Tester l’envoi du serveur':'Activer les rappels sur cet appareil'}
+            </button>
+            {(pushState==='on'||pushState==='offline') && <button disabled={pushBusy} onClick={()=>managePush(true)} className="ml-2 underline text-sm">Désactiver</button>}
+          </div>}
+          <div className="flex flex-wrap gap-2">
+            <button onClick={handleEnableNotifications} className="border rounded-xl px-3 py-3 text-xs">{showNotifyPrompt ? 'Autoriser le test local' : 'Test local'}</button>
+            <button onClick={downloadCalendar} className="border rounded-xl px-3 py-3 text-xs">Exporter vers l’agenda</button>
           </div>
-        )}
+        </section>
+
 
         {/* News Feed */}
         <div className="space-y-6">
@@ -308,7 +426,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       {/* Article Modal */}
       <GarageNotificationsModal 
         isOpen={isNotificationsModalOpen}
-        notifications={notifications.filter(n => !n.actionDone)}
+        notifications={visibleNotices}
         onClose={() => setIsNotificationsModalOpen(false)}
         onMarkAsRead={(id) => cloud.markNotificationAsRead(id)}
         onMarkAllAsRead={() => cloud.markAllUserNotificationsAsRead(user.id)}

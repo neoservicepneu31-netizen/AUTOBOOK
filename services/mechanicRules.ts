@@ -1,12 +1,10 @@
+import { prevention, kinds, dayInParis, shift, validDay } from './prevention.js';
 
-import { Invoice, Car, AppNotification } from '../types';
+import type { Invoice, Car, AppNotification } from '../types';
 
 const BASE_RULES = {
   REVISION_KM: 20000,
   REVISION_MONTHS: 12,
-  CHECK_FLUIDS_DAYS: 30,
-  CHECK_TIRES_DAYS: 30,
-  CHECK_OIL_DAYS: 90,
   CT_INTERVAL_YEARS: 2,
   TIRE_LIFESPAN_KM: 45000, 
   TIRE_AGE_YEARS: 5,
@@ -30,49 +28,45 @@ interface MaintenanceStatus {
   };
   lastCTInvoice?: Invoice;
   allDetectedParts: {name: string, date: string, km: number, ref?: string}[];
+  currentKm: number;
+  maintenanceCount: number;
+  oilStatus: string;
   healthScore: number; // Nouveau: Coefficient de santé (0-100)
   estimatedValue: number; // Nouveau: Estimation de la cote
 }
 
 export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifications: AppNotification[] = []): MaintenanceStatus => {
-  const currentKm = invoices.length > 0 ? Math.max(...invoices.map(i => i.km)) : car.initialKm;
   const today = new Date();
   const alerts: string[] = [];
   const pendingTasks: {id: string, label: string, severity: 'low' | 'high', basis?: string}[] = [];
   const upcomingDeadlines: MaintenanceStatus['upcomingDeadlines'] = [];
 
-  const lastDocDate = invoices.length > 0 
-    ? new Date(Math.max(...invoices.map(i => new Date(i.date).getTime())))
-    : new Date(car.firstRegistrationDate);
-
-  const daysSinceLastCheck = Math.floor((today.getTime() - lastDocDate.getTime()) / (1000 * 60 * 60 * 24));
-
-  // --- 0. CONTRÔLES PÉRIODIQUES (SÉCURITÉ) ---
-  if (daysSinceLastCheck >= BASE_RULES.CHECK_TIRES_DAYS) {
-    pendingTasks.push({
-      id: 'check_tires',
-      label: 'Vérifier la pression des pneus',
-      severity: 'high',
-      basis: `Dernier contrôle il y a ${daysSinceLastCheck} jours (Recommandé tous les 30 jours)`
-    });
-  }
-
-  if (daysSinceLastCheck >= BASE_RULES.CHECK_FLUIDS_DAYS) {
-    pendingTasks.push({
-      id: 'check_fluids',
-      label: 'Vérifier les niveaux (Lave-glace, Refroidissement)',
-      severity: 'low',
-      basis: `Dernier contrôle il y a ${daysSinceLastCheck} jours`
-    });
-  }
-
-  if (daysSinceLastCheck >= BASE_RULES.CHECK_OIL_DAYS) {
-    pendingTasks.push({
-      id: 'check_oil',
-      label: 'Vérifier le niveau d\'huile moteur',
-      severity: 'high',
-      basis: `Dernier contrôle il y a ${daysSinceLastCheck} jours`
-    });
+  invoices=invoices.filter(i=>i.carId===car.id && validDay(i.date) && i.date<=dayInParis(today));
+  const currentKm = Math.max(0, ...[car.initialKm, ...invoices.map(i=>i.km)].filter(Number.isFinite));
+  const maintenance = invoices.filter(i=>i.type==='maintenance');
+  const plan=prevention(maintenance);
+  const tireEvent=plan.find(e=>e.kind==='tires');
+  // Only an explicit completion resets each inspection, independently of invoices.
+  for (const [id, label, severity] of [
+    ['check_tires', 'Vérifier la pression des pneus', 'low'],
+    ['check_fluids', 'Vérifier les niveaux (Lave-glace, Refroidissement)', 'low'],
+    ['check_brakes', 'Vérifier le niveau du liquide de frein', 'low'],
+    ['check_oil', "Vérifier le niveau d'huile moteur", 'low']
+  ] as const) {
+    const history = notifications.filter(n => n.carId === car.id && n.title === label && n.actionDone);
+    const latest = Math.max(...history.map(n => Date.parse((n as AppNotification & {completedAt?: string}).completedAt || n.date)).filter(Number.isFinite));
+    const due = new Date(Number.isFinite(latest) ? latest : car.firstRegistrationDate + 'T00:00:00');
+    due.setHours(0,0,0,0);
+    if (id === 'check_tires' && tireEvent && (!Number.isFinite(latest) || dayInParis(new Date(latest))<tireEvent.due)) {
+      due.setTime(new Date(tireEvent.due+'T00:00:00').getTime());
+    } else if (id === 'check_tires') due.setDate(due.getDate()+15);
+    else {
+      const day = due.getDate();
+      due.setMonth(due.getMonth()+2, 0);
+      due.setDate(Math.min(day,due.getDate()));
+    }
+    if (today >= due) pendingTasks.push({ id, label, severity,
+      basis: (id === 'check_tires' ? (tireEvent?'Montage du '+tireEvent.invoice.date:'Tous les 15 jours') : 'Chaque mois') + ' · Validez après contrôle.' });
   }
 
   const make = car.name.split(' ')[0].toUpperCase();
@@ -86,7 +80,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   let healthScore = 100;
 
   // Impact de l'âge (pénalité de base 2% par an)
-  const carAgeYears = (today.getTime() - new Date(car.firstRegistrationDate).getTime()) / (1000 * 60 * 60 * 24 * 365);
+  const carAgeYears = validDay(car.firstRegistrationDate) ? Math.max(0, (today.getTime() - new Date(car.firstRegistrationDate).getTime()) / (1000 * 60 * 60 * 24 * 365)) : 0;
   healthScore -= Math.min(20, carAgeYears * 2);
 
   // Impact du kilométrage élevé
@@ -94,67 +88,68 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   if (currentKm > 200000) healthScore -= 10;
 
   // Impact entretien (Révision)
-  const lastRevision = invoices
-    .filter(i => /révision|vidange|entretien|revision/i.test(i.title.toLowerCase()))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
+  const oil=plan.find(e=>e.kind==='oilChange');
+  const lastRevision=oil?.invoice as Invoice|undefined;
+  for (const e of plan) {
+    if (e.kind==='tires'||e.kind==='inspection'||e.alert>dayInParis(today)) continue;
+    if (e.due>dayInParis(today)) upcomingDeadlines.push({id:e.kind+'_'+e.due,label:e.label,date:e.due.split('-').reverse().join('/'),type:'REVISION'});
+    else if (e.kind!=='oilChange') pendingTasks.push({id:e.kind+'_'+e.due,label:e.label+' · '+e.due,severity:'low',basis:'Échéance indiquée sur la facture'});
+  }
 
+  let oilStatus = car.fuelType==='electrique' ? 'Électrique' : 'Vidange non documentée';
   if (lastRevision) {
     const revDate = new Date(lastRevision.date);
-    const nextRevisionDate = new Date(revDate);
-    nextRevisionDate.setFullYear(nextRevisionDate.getFullYear() + 1); 
-    
-    const kmSinceRevision = currentKm - lastRevision.km;
-    const timeToNextRev = nextRevisionDate.getTime() - today.getTime();
-    const daysToNextRev = Math.ceil(timeToNextRev / (1000 * 60 * 60 * 24));
-
-    if (daysToNextRev <= 0 || kmSinceRevision >= maintenanceIntervalKm) {
+    const kmSinceRevision = Number.isFinite(lastRevision.km) ? Math.max(0,currentKm-lastRevision.km) : 0;
+    if (oil!.due <= dayInParis(today) || kmSinceRevision >= maintenanceIntervalKm) {
+      oilStatus = 'Vidange à prévoir';
+      const index = upcomingDeadlines.findIndex(d=>d.id==='oilChange_'+oil!.due);
+      if(index>=0) upcomingDeadlines.splice(index,1);
       healthScore -= 15;
       alerts.push("REVISION_DUE");
       pendingTasks.push({
-        id: 'rev_due', 
-        label: `Révision ${make} à effectuer`, 
+        id: 'rev_due_'+oil!.due, 
+        label: 'Vidange '+make+' · '+oil!.due,
         severity: 'high',
         basis: `Dernière faite le ${revDate.toLocaleDateString()} (${kmSinceRevision.toLocaleString()} km parcourus)`
       });
     } else {
-      // Bonus pour entretien à jour
+      oilStatus = oil!.alert<=dayInParis(today) ? 'Vidange bientôt due' : 'Vidange enregistrée';
       healthScore += 5;
     }
-  } else {
-    healthScore -= 20; // Aucune révision trouvée = gros risque
+  } else if (car.fuelType!=='electrique') {
+    healthScore -= 20; // Historique incomplet
   }
 
   // Impact Pneus
-  const lastTireChange = invoices
-    .filter(i => /pneu|pneumatique|tire|montage/i.test(i.title.toLowerCase()) && i.price > 100)
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
-
+  const lastTireChange=tireEvent?.invoice;
   let wearPercentage = 0;
-  let mileageSinceChange = lastTireChange ? currentKm - lastTireChange.km : currentKm;
+  let mileageSinceChange = lastTireChange && Number.isFinite(lastTireChange.km) ? Math.max(0,currentKm-lastTireChange.km) : 0;
   wearPercentage = Math.min(100, Math.round((mileageSinceChange / BASE_RULES.TIRE_LIFESPAN_KM) * 100));
 
   if (wearPercentage > 80) healthScore -= 10;
 
   // Impact Contrôle Technique
-  const lastCT = invoices
-    .filter(i => /contr[oô]le technique|ct\b|visite technique/i.test(i.title.toLowerCase()))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
-
-  const nextCTDate = calculateNextCT(car.firstRegistrationDate, invoices);
-  const diffTimeCT = nextCTDate.getTime() - today.getTime();
-  const diffDaysCT = Math.ceil(diffTimeCT / (1000 * 60 * 60 * 24));
-
-  if (diffDaysCT < 0) {
-    healthScore -= 30;
-    alerts.push("CT_EXPIRED");
-    pendingTasks.push({id: 'ct_crit', label: 'Contrôle Technique PÉRIMÉ', severity: 'high', basis: `Date limite : ${nextCTDate.toLocaleDateString()}`});
-  } else if (diffDaysCT < 30) {
-    upcomingDeadlines.push({id: 'ct_soon', label: 'Contrôle Technique', date: nextCTDate.toLocaleDateString(), type: 'CT'});
+  const ct=plan.find(e=>e.kind==='inspection');
+  const lastCT=ct?.invoice;
+  const first=validDay(car.firstRegistrationDate)?shift(car.firstRegistrationDate,48):null;
+  const ctDue=ct?.due||first;
+  const ctLabel=ct?.label||'Premier contrôle technique';
+  const dateCT=ctDue?ctDue.split('-').reverse().join('/'):'À vérifier';
+  if (!ct || ct.estimate) {
+    if (!ctDue || ctDue<=dayInParis(today) || ct?.estimate)
+      pendingTasks.push({id:'ct_verify_'+(ctDue||'unknown'),label:'Contrôle technique · vérifier le procès-verbal',severity:'low',basis:'Validité à confirmer sur le document.'});
+  }
+  if (ctDue && ctDue<=dayInParis(today) && ct && !ct.estimate) {
+    healthScore-=30;
+    alerts.push('CT_EXPIRED');
+    pendingTasks.push({id:'ct_crit_'+ctDue,label:'Contrôle technique à renouveler · '+dateCT,severity:'high',basis:'Échéance du '+dateCT});
+  } else if (ctDue && ctDue>dayInParis(today) && shift(ctDue,0,-30)<=dayInParis(today)) {
+    upcomingDeadlines.push({id:'ct_soon_'+ctDue,label:ctLabel,date:dateCT,type:'CT'});
   }
 
   // Impact Courroie de Distribution
-  const lastTimingBelt = invoices
-    .filter(i => /courroie|distribution|timing belt/i.test(i.title.toLowerCase()))
+  const lastTimingBelt = maintenance
+    .filter(i => kinds(i).includes('belt'))
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
 
   const timingBeltIntervalKm = car.specs?.timingBeltIntervalKm || BASE_RULES.TIMING_BELT_KM;
@@ -173,7 +168,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
         basis: `Dernier remplacement : ${kmSinceBelt.toLocaleString()} km / ${Math.round(yearsSinceBelt)} ans`
       });
     }
-  } else if (currentKm >= timingBeltIntervalKm || carAgeYears >= timingBeltIntervalYears) {
+  } else if (car.fuelType!=='electrique' && (currentKm >= timingBeltIntervalKm || carAgeYears >= timingBeltIntervalYears)) {
     healthScore -= 20;
     pendingTasks.push({
       id: 'belt_missing',
@@ -207,12 +202,12 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
 
   // --- 3. AGRÉGATION DES PIÈCES IA ---
   const allDetectedParts: {name: string, date: string, km: number, ref?: string}[] = [];
-  invoices.forEach(inv => {
+  maintenance.forEach(inv => {
     if (inv.detectedSpecs) {
-      if (inv.detectedSpecs.mechanicalParts) {
+      if (Array.isArray(inv.detectedSpecs.mechanicalParts)) {
         inv.detectedSpecs.mechanicalParts.forEach(p => allDetectedParts.push({ name: p, date: inv.date, km: inv.km }));
       }
-      if (inv.detectedSpecs.filterRefs) {
+      if (Array.isArray(inv.detectedSpecs.filterRefs)) {
         inv.detectedSpecs.filterRefs.forEach(f => allDetectedParts.push({ name: 'Filtre', ref: f, date: inv.date, km: inv.km }));
       }
       if (inv.detectedSpecs.oilViscosity) {
@@ -225,36 +220,41 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   });
 
   const filteredPendingTasks = pendingTasks.map(task => {
-    const relevantNotif = notifications.find(n => n.carId === car.id && n.title === task.label && !n.actionDone && !n.read);
+    const relevantNotif = notifications.find(n => n.carId === car.id && n.title === task.label && !n.actionDone);
     return relevantNotif ? { ...task, notificationId: relevantNotif.id } : task;
   }).filter(task => {
-    const doneNotif = notifications.find(n => n.carId === car.id && n.title === task.label && (n.actionDone || n.read));
+    if (task.id.startsWith("check_")) return true;
+    const doneNotif = notifications.find(n => n.carId === car.id && n.title === task.label && n.actionDone);
     return !doneNotif;
   });
 
   const filteredUpcomingDeadlines = upcomingDeadlines.map(deadline => {
-    const relevantNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && !n.actionDone && !n.read);
+    const relevantNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && n.message.includes(deadline.date) && !n.actionDone);
     return relevantNotif ? { ...deadline, notificationId: relevantNotif.id } : deadline;
   }).filter(deadline => {
-    const doneNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && (n.actionDone || n.read));
+    const doneNotif = notifications.find(n => n.carId === car.id && n.title.includes(deadline.label) && n.message.includes(deadline.date) && n.actionDone);
     return !doneNotif;
   });
 
   let status: MaintenanceStatus['status'] = 'success';
-  let message = `Toutes les échéances de votre ${car.name} sont à jour.`;
+  let message = 'Aucune échéance connue à ce jour.';
 
   if (filteredPendingTasks.some(t => t.severity === 'high')) {
     status = 'critical';
-    message = `ALERTE : Des entretiens critiques sont en retard.`;
+    message = 'Une échéance ou un seuil kilométrique demande votre attention.';
   } else if (filteredPendingTasks.length > 0 || filteredUpcomingDeadlines.length > 0) {
     status = 'warning';
-    message = `VIGILANCE : Des échéances approchent.`;
+    message = filteredPendingTasks.length ? 'Contrôles à effectuer ou à confirmer.' : 'Des échéances approchent.';
+  }
+  if (!oil && car.fuelType!=='electrique') {
+    if(status==='success') status='neutral';
+    message += ' Aucune vidange identifiée. Vérifiez votre historique.';
   }
 
   return { 
     status, 
     message, 
-    nextDeadline: nextCTDate.toLocaleDateString(), 
+    nextDeadline: (!ct&&ctDue&&ctDue<=dayInParis(today))?'À vérifier':dateCT+(ct?.estimate?' (à confirmer)':''), 
     alerts,
     pendingTasks: filteredPendingTasks,
     upcomingDeadlines: filteredUpcomingDeadlines,
@@ -262,36 +262,13 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
       mileageSinceChange,
       wearPercentage,
       lastChangeDate: lastTireChange?.date,
-      recommendation: wearPercentage > 85 ? "Remplacement recommandé immédiatement." : "Pneus en bon état apparent."
+      recommendation: 'Usure réelle à contrôler sur le véhicule.'
     },
     lastCTInvoice: lastCT,
     allDetectedParts,
+    currentKm, maintenanceCount: maintenance.length, oilStatus,
     healthScore,
     estimatedValue
   };
 };
 
-const calculateNextCT = (firstRegDateStr: string, invoices: Invoice[]): Date => {
-  const firstReg = new Date(firstRegDateStr);
-  const lastCT = invoices
-    .filter(i => /contr[oô]le technique|ct\b|visite technique/i.test(i.title.toLowerCase()))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0];
-
-  if (lastCT) {
-    const next = new Date(lastCT.date);
-    next.setFullYear(next.getFullYear() + 2);
-    return next;
-  }
-
-  const firstCT = new Date(firstReg);
-  firstCT.setFullYear(firstCT.getFullYear() + 4);
-  const today = new Date();
-  if (today > firstCT) {
-      let estimatedNext = new Date(firstCT);
-      while(estimatedNext < today) {
-          estimatedNext.setFullYear(estimatedNext.getFullYear() + 2);
-      }
-      return estimatedNext;
-  }
-  return firstCT;
-};

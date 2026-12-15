@@ -1,5 +1,6 @@
 
 import { initializeApp } from 'firebase/app';
+import { getFirestore as getLiteDb, getDoc as readRemote, doc as remoteDoc } from 'firebase/firestore/lite';
 import { 
   getFirestore, 
   collection, 
@@ -124,6 +125,19 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+// Firestore may reorder keys and retain additional fields on merge.
+function matchesWrite(saved: unknown, sent: unknown): boolean {
+  if (Object.is(saved, sent)) return true;
+  if (!sent || !saved || typeof sent !== 'object' || typeof saved !== 'object') return false;
+  if (sent instanceof Timestamp) {
+    const time = saved as Timestamp;
+    return time.seconds === sent.seconds && time.nanoseconds === sent.nanoseconds;
+  }
+  if (Array.isArray(sent) && (!Array.isArray(saved) || saved.length !== sent.length)) return false;
+  return Object.entries(sent).every(([key, value]) =>
+    matchesWrite((saved as Record<string, unknown>)[key], value));
 }
 
 const cleanData = (obj: any): any => {
@@ -275,7 +289,28 @@ class CloudConnector {
     }
   }
 
+  public async pushRequest(action:'status'|'enable'|'remove'|'sync',sub: PushSubscription|null,plan?:unknown) {
+    const token=await auth?.currentUser?.getIdToken();
+    if (!token) throw new Error('auth');
+    const result=await fetch('/api/push',{method:'POST',redirect:'error',
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({action,sub:sub?.toJSON(),plan}),signal:AbortSignal.timeout(20000)});
+    if (!result.ok) {
+      const info=await result.json().catch(()=>({}));
+      throw new Error(result.status===429?'429':[result.status,info.error,info.code].join('-'));
+    }
+    return await result.json() as {key:string,enabled:boolean,scheduled:boolean,subscribed:boolean};
+  }
+
   public async logout(): Promise<void> {
+    try {
+      const reg=await navigator.serviceWorker?.getRegistration();
+      const sub=await reg?.pushManager?.getSubscription();
+      if (sub) {
+        try { await this.pushRequest('remove',sub); }
+        finally { await sub.unsubscribe(); }
+      }
+    } catch { console.warn('Désabonnement non confirmé'); }
     if (!this.isConnected()) return;
     await signOut(auth);
   }
@@ -436,13 +471,31 @@ class CloudConnector {
   }
 
   async syncInvoice(invoice: Invoice): Promise<void> {
-    if (!this.isConnected()) return;
+    if (!this.isConnected()) throw new Error('Cloud non connecté');
     const path = `invoices/${invoice.id}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const cleaned = cleanData(invoice);
-      await setDoc(doc(db, "invoices", invoice.id), { ...cleaned, lastSync: Timestamp.now() }, { merge: true });
-    } catch (e) { 
+      const write = setDoc(doc(db, "invoices", invoice.id), { ...cleaned, lastSync: Timestamp.now() }, { merge: true });
+      // A delayed acknowledgement can outlive a successful write. Firestore Lite
+      // reads the server independently, without the pending local mutation.
+      const verified = new Promise<void>(resolve => {
+        timer = setTimeout(async () => {
+          try {
+            const server = getLiteDb(db.app, config.firestoreDatabaseId);
+            const snapshot = await readRemote(remoteDoc(server, "invoices", invoice.id));
+            const saved = snapshot.data();
+            if (saved && matchesWrite(saved, cleaned)) resolve();
+          } catch {
+            // A failed read is not proof of success. Keep waiting for the write.
+          }
+        }, 7000);
+      });
+      await Promise.race([write, verified]);
+    } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, path);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -540,7 +593,24 @@ class CloudConnector {
     const path = "notifications";
     const q = query(collection(db, "notifications"), where("userId", "==", userId), orderBy("date", "desc"));
     return onSnapshot(q, (snapshot) => {
-      callback(snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as AppNotification)));
+      const rows = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as AppNotification & {completedAt?: string}));
+      // Legacy clients could issue the same check repeatedly before a write was acknowledged.
+      const completed = new Map<string, number>();
+      const key = (n: AppNotification) => n.carId + ':' + n.title;
+      const periodic = (n: AppNotification) => /^task_/.test(n.id) && /_check_(oil|fluids|tires|brakes)_/.test(n.id);
+      for (const n of rows) {
+        if (periodic(n) && n.actionDone) {
+          completed.set(key(n), Math.max(completed.get(key(n)) || 0, Date.parse(n.completedAt || n.date)));
+        }
+      }
+      const seen = new Set<string>();
+      callback(rows.filter(n => {
+        if (!periodic(n) || n.actionDone) return true;
+        const k = key(n);
+        if (seen.has(k) || Date.parse(n.date) <= (completed.get(k) || 0)) return false;
+        seen.add(k);
+        return true;
+      }));
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, path);
     });
@@ -560,7 +630,7 @@ class CloudConnector {
     if (!this.isConnected()) return;
     const path = `notifications/${notificationId}`;
     try {
-      await setDoc(doc(db, "notifications", notificationId), { actionDone: true, read: true }, { merge: true });
+      await setDoc(doc(db, "notifications", notificationId), { actionDone: true, read: true, completedAt: new Date().toISOString() }, { merge: true });
     } catch (e) { 
       handleFirestoreError(e, OperationType.WRITE, path);
     }

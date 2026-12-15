@@ -1,3 +1,4 @@
+import { pushPlan } from './services/prevention.js';
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { Screen, User, Car, Invoice, TechnicalSpecs, AppNotification } from './types';
@@ -14,6 +15,7 @@ import { BuyCarScreen } from './components/BuyCarScreen';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { NotificationModal, NotificationType } from './components/NotificationModal';
 import { db } from './services/storageService'; 
+import { archiveInvoice, upsertInvoice, withDeadline } from './services/archiveInvoice';
 import { cloud } from './services/cloudService';
 import { emailService } from './services/emailService';
 import { checkVehicleHealthAndNotify } from './services/notificationService';
@@ -43,6 +45,23 @@ const App: React.FC = () => {
   const showNotification = (type: NotificationType, title: string, message: string) => {
     setNotification({ isOpen: true, type, title, message });
   };
+
+  useEffect(()=>{
+    if (!user || isSyncing || !isDatabaseReady || user.role==='admin' || !cloud.isConnected()) return;
+    let cancelled=false;
+    const sync=async()=>{
+      const plan=pushPlan(allCars.filter(c=>c.ownerId===user.id),allInvoices);
+      try {
+        const status=await cloud.pushRequest('status',null);
+        if (!cancelled && status.subscribed) await cloud.pushRequest('sync',null,plan);
+      }
+      catch {
+        if (!cancelled) showNotification('info','Rappels à vérifier','Synchronisation des échéances non confirmée. Actualisez le garage pour réessayer.');
+      }
+    };
+    const timer=setTimeout(sync,750);
+    return ()=>{cancelled=true;clearTimeout(timer);};
+  },[user?.id,isSyncing,isDatabaseReady,allCars,allInvoices]);
 
   const performHealthChecks = useCallback((cars: Car[], invoices: Invoice[], email: string, userId: string, existingNotifications: AppNotification[] = []) => {
     cars.forEach(car => {
@@ -269,21 +288,28 @@ const App: React.FC = () => {
   };
 
   const handleSaveInvoice = async (inv: Invoice, specs?: TechnicalSpecs) => {
-    const updatedInvoices = [inv, ...allInvoices];
-    // Ensure uniqueness by ID
-    const uniqueInvoices = Array.from(new Map(updatedInvoices.map(i => [i.id, i])).values());
-    setAllInvoices(uniqueInvoices);
-    db.invoices.saveAll(uniqueInvoices);
-    if (cloud.isConnected()) await cloud.syncInvoice(inv);
+    const cached = await archiveInvoice(inv, db.invoices,
+      cloud.isConnected() ? item => cloud.syncInvoice(item) : undefined);
+    const uniqueInvoices = upsertInvoice(inv, allInvoices);
+    setAllInvoices(previous => upsertInvoice(inv, previous));
+    setScreen(Screen.INVOICES_LIST);
+    if (!cached) showNotification('info', 'Facture enregistrée en ligne',
+      'Le stockage de cet appareil est plein. Une connexion sera nécessaire pour revoir la facture.');
+    let cars = allCars;
     if (specs && activeCarId) {
       const car = allCars.find(c => c.id === activeCarId);
       if (car) {
         const updatedCar = { ...car, specs: { ...(car.specs || {}), ...specs } };
-        await handleSaveCar(updatedCar);
+        cars = allCars.map(c => c.id === updatedCar.id ? updatedCar : c);
+        setAllCars(cars);
+        db.cars.saveAll(db.cars.getAll().map(c => c.id === updatedCar.id ? updatedCar : c));
+        if (cloud.isConnected()) {
+          void withDeadline(cloud.syncCar(updatedCar)).catch(() =>
+            showNotification('info', 'Facture enregistrée', 'Synchronisation du véhicule non confirmée.'));
+        }
       }
     }
-    if (user) performHealthChecks(allCars, uniqueInvoices, user.email, user.id, notifications);
-    setScreen(Screen.INVOICES_LIST);
+    if (user) performHealthChecks(cars, uniqueInvoices, user.email, user.id, notifications);
   };
 
   const handleDeleteInvoice = async (invoiceId: string) => {
