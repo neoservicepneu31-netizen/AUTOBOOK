@@ -6,7 +6,7 @@ import { analyzeInvoiceImage, processFile } from '../services/geminiService';
 
 interface AddInvoiceScreenProps {
   carId: string;
-  onSave: (invoice: Invoice, detectedSpecs?: TechnicalSpecs) => void;
+  onSave: (invoice: Invoice, detectedSpecs?: TechnicalSpecs) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -29,6 +29,9 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   const [highlightKm, setHighlightKm] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const draftId = React.useRef<string | null>(null);
+  const submitting = React.useRef(false);
 
   const performAnalysis = async (base64DataUrl: string, mime: string) => {
     setIsAnalyzing(true);
@@ -75,6 +78,8 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
 
     try {
       const base64DataUrl = await processFile(file);
+      draftId.current = null;
+      setSaveFailed(false);
       setPersistentImage(base64DataUrl);
       await performAnalysis(base64DataUrl, mime);
     } catch (error: any) {
@@ -86,14 +91,17 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   };
 
   const handleSubmit = async () => {
-    if (!carId || !formData.km || isSubmitting) {
+    if (submitting.current || isAnalyzing || !persistentImage) return;
+    if (!carId || !formData.km) {
       setHighlightKm(true);
       return;
     }
+    submitting.current = true;
+    setSaveFailed(false);
     setIsSubmitting(true);
     try {
       const newInvoice: Invoice = {
-        id: Date.now().toString(),
+        id: draftId.current ??= crypto.randomUUID(),
         carId,
         type: activeTab,
         title: formData.title || (activeTab === 'fuel' ? 'Plein Carburant' : 'Entretien'),
@@ -105,8 +113,10 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
         detectedSpecs
       };
       await onSave(newInvoice, detectedSpecs);
-    } catch (e) {
-      console.error("Submit error", e);
+    } catch {
+      setSaveFailed(true);
+    } finally {
+      submitting.current = false;
       setIsSubmitting(false);
     }
   };
@@ -116,12 +126,12 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   return (
     <div className="fixed inset-0 bg-nsp-bg flex flex-col z-[100] overflow-hidden min-h-[100dvh]">
       <div className="p-4 flex items-center justify-between bg-nsp-card border-b border-nsp-border shrink-0 pt-safe-top">
-        <button onClick={onCancel} className="text-nsp-sub p-2"><X size={24} /></button>
+        <button disabled={isSubmitting} onClick={onCancel} className="text-nsp-sub p-2"><X size={24} /></button>
         <h2 className="text-sm font-black text-white uppercase tracking-widest">Scanner un document</h2>
         <div className="w-6"></div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-6 pb-40">
+      <div inert={isSubmitting} className="flex-1 overflow-y-auto p-4 space-y-6 pb-56">
         <div className="flex bg-nsp-input p-1 rounded-2xl">
           <button onClick={() => setActiveTab('maintenance')} className={`flex-1 py-4 rounded-xl flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-widest transition-all ${activeTab === 'maintenance' ? 'bg-nsp-primary text-white' : 'text-gray-500'}`}><Wrench size={16} /> Maintenance</button>
           <button onClick={() => setActiveTab('fuel')} className={`flex-1 py-4 rounded-xl flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-widest transition-all ${activeTab === 'fuel' ? 'bg-nsp-primary text-white' : 'text-gray-500'}`}><Fuel size={16} /> Carburant</button>
@@ -249,6 +259,12 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
       </div>
 
       <div className="p-6 bg-nsp-card border-t border-nsp-border fixed bottom-0 w-full pb-safe-bottom z-[110]">
+        {saveFailed && persistentImage && (
+          <p role="alert" className="mb-3 text-sm text-amber-300">
+            Archivage non confirmé. Votre document reste sur cet écran. Vérifiez la connexion
+            et l’espace disponible, puis réessayez sans refaire le scan.
+          </p>
+        )}
         <button 
           onClick={handleSubmit} 
           disabled={isAnalyzing || isSubmitting || !persistentImage || !formData.km} 
@@ -267,7 +283,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
           ) : !formData.km ? (
             'Kilométrage Requis'
           ) : (
-            'ARCHIVER LA PIÈCE'
+            saveFailed ? 'RÉESSAYER' : 'ARCHIVER LA PIÈCE'
           )}
         </button>
       </div>
