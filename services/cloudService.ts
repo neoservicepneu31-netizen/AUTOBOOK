@@ -1,5 +1,6 @@
 
 import { initializeApp } from 'firebase/app';
+import { getFirestore as getLiteDb, getDoc as readRemote, doc as remoteDoc } from 'firebase/firestore/lite';
 import { 
   getFirestore, 
   collection, 
@@ -124,6 +125,19 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
   }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+// Firestore may reorder keys and retain additional fields on merge.
+function matchesWrite(saved: unknown, sent: unknown): boolean {
+  if (Object.is(saved, sent)) return true;
+  if (!sent || !saved || typeof sent !== 'object' || typeof saved !== 'object') return false;
+  if (sent instanceof Timestamp) {
+    const time = saved as Timestamp;
+    return time.seconds === sent.seconds && time.nanoseconds === sent.nanoseconds;
+  }
+  if (Array.isArray(sent) && (!Array.isArray(saved) || saved.length !== sent.length)) return false;
+  return Object.entries(sent).every(([key, value]) =>
+    matchesWrite((saved as Record<string, unknown>)[key], value));
 }
 
 const cleanData = (obj: any): any => {
@@ -436,13 +450,31 @@ class CloudConnector {
   }
 
   async syncInvoice(invoice: Invoice): Promise<void> {
-    if (!this.isConnected()) return;
+    if (!this.isConnected()) throw new Error('Cloud non connecté');
     const path = `invoices/${invoice.id}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const cleaned = cleanData(invoice);
-      await setDoc(doc(db, "invoices", invoice.id), { ...cleaned, lastSync: Timestamp.now() }, { merge: true });
-    } catch (e) { 
+      const write = setDoc(doc(db, "invoices", invoice.id), { ...cleaned, lastSync: Timestamp.now() }, { merge: true });
+      // A delayed acknowledgement can outlive a successful write. Firestore Lite
+      // reads the server independently, without the pending local mutation.
+      const verified = new Promise<void>(resolve => {
+        timer = setTimeout(async () => {
+          try {
+            const server = getLiteDb(db.app, config.firestoreDatabaseId);
+            const snapshot = await readRemote(remoteDoc(server, "invoices", invoice.id));
+            const saved = snapshot.data();
+            if (saved && matchesWrite(saved, cleaned)) resolve();
+          } catch {
+            // A failed read is not proof of success. Keep waiting for the write.
+          }
+        }, 7000);
+      });
+      await Promise.race([write, verified]);
+    } catch (e) {
       handleFirestoreError(e, OperationType.WRITE, path);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
