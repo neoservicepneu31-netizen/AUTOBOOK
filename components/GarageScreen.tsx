@@ -123,6 +123,67 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
       'Notifications indisponibles. Vérifiez les autorisations ou utilisez votre agenda.');
   };
 
+  const [pushState, setPushState] = useState<'loading'|'off'|'on'|'unsupported'|'offline'>('loading');
+  const [pushBusy, setPushBusy] = useState(false);
+  const [scheduled, setScheduled] = useState(false);
+  const pushSupported = typeof Notification !== 'undefined' && 'PushManager' in window && 'serviceWorker' in navigator;
+  const getWorker = () => Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error('worker')),8000))
+  ]);
+
+  useEffect(() => {
+    let disposed = false;
+    if (!pushSupported) { setPushState('unsupported'); return; }
+    (async()=>{
+      const reg = await getWorker();
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) { if (!disposed) setPushState('off'); return; }
+      const result = await cloud.pushRequest('status',sub);
+      if (!disposed) {setScheduled(result.scheduled);setPushState(result.enabled?'on':'off');}
+    })().catch(()=>{if (!disposed) setPushState('offline');});
+    return ()=>{disposed=true;};
+  }, [user.id]);
+
+  const managePush = async (remove=false) => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    let created: PushSubscription|null=null;
+    try {
+      if (!remove && !(await requestNotificationPermission())) {
+        onNotify('info','Autorisation nécessaire','Autorisez les notifications dans les réglages de cet appareil.');
+        return;
+      }
+      const reg=await getWorker();
+      let sub=await reg.pushManager.getSubscription();
+      if (remove) {
+        if (sub) {
+          await cloud.pushRequest('remove',sub);
+          await sub.unsubscribe().catch(()=>false);
+        }
+        setPushState('off');
+        onNotify('success','Rappels désactivés','Cet appareil est retiré des envois du serveur.');
+        return;
+      }
+      const status=await cloud.pushRequest('status',sub);
+      setScheduled(status.scheduled);
+      if (!status.enabled) {
+        if (sub) await sub.unsubscribe();
+        const key=Uint8Array.from(atob(status.key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+        sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+        created=sub;
+      }
+      await cloud.pushRequest('enable',sub);
+      created=null;
+      setPushState('on');
+      onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
+    } catch (e) {
+      if (created) await created.unsubscribe().catch(()=>false);
+      onNotify('error','Rappels',e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
+        'Opération non confirmée. Vérifiez votre connexion et les autorisations du navigateur puis réessayez.');
+    } finally {setPushBusy(false);}
+  };
+
   const downloadCalendar = () => {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([reminderCalendar()], {type:'text/calendar;charset=utf-8'}));
@@ -184,10 +245,21 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
         <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
           <h4 className="font-bold">Rappels d’entretien</h4>
           <p className="text-sm">Pneus tous les 15 jours. Huile et liquide de refroidissement chaque mois.</p>
-          <p className="text-xs text-gray-300">Les alertes AutoBook fonctionnent dans le garage ouvert. Pour recevoir des rappels à 9 h même après fermeture, importez le fichier une fois dans votre agenda et autorisez ses alertes. Les dates de l’agenda sont indépendantes des contrôles validés.</p>
+          <p className="text-xs text-gray-300">Les rappels du garage commencent à l’activation et restent indépendants des contrôles validés sur chaque véhicule.</p>
+          {pushState==='unsupported' ? <p className="text-sm">Sur iPhone, ajoutez AutoBook à l’écran d’accueil depuis Safari puis ouvrez son icône. Sinon, utilisez un navigateur compatible ou votre agenda.</p> :
+          <div className="space-y-2">
+            <p className="text-sm" role="status">{pushState==='loading'?'Vérification de cet appareil…':pushState==='on'?
+              (scheduled?'Rappels activés, même application fermée.':'Abonnement de test · envoi automatique inactif.'):
+              pushState==='offline'?'État de l’abonnement indisponible.':'Rappels à distance désactivés sur cet appareil.'}</p>
+            <p className="text-xs text-gray-300">En activant, vous acceptez le stockage privé de cet abonnement et un test immédiat. La déconnexion retire cet appareil.</p>
+            <button disabled={pushBusy || pushState==='loading'} onClick={()=>managePush()} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold disabled:opacity-50">
+              {pushBusy?'En cours…':pushState==='on'?'Tester l’envoi du serveur':'Activer les rappels sur cet appareil'}
+            </button>
+            {(pushState==='on'||pushState==='offline') && <button disabled={pushBusy} onClick={()=>managePush(true)} className="ml-2 underline text-sm">Désactiver</button>}
+          </div>}
           <div className="flex flex-wrap gap-2">
-            <button onClick={handleEnableNotifications} className="border rounded-xl px-3 py-3 text-xs">{showNotifyPrompt ? 'Activer et tester' : 'Tester une alerte'}</button>
-            <button onClick={downloadCalendar} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold">Ajouter à mon agenda</button>
+            <button onClick={handleEnableNotifications} className="border rounded-xl px-3 py-3 text-xs">{showNotifyPrompt ? 'Autoriser le test local' : 'Test local'}</button>
+            <button onClick={downloadCalendar} className="border rounded-xl px-3 py-3 text-xs">Exporter vers l’agenda</button>
           </div>
         </section>
 
