@@ -1,3 +1,4 @@
+import { InvoicesListScreen } from './InvoicesListScreen';
 
 import React, { useEffect, useState, useMemo } from 'react';
 import { User, Car, Invoice, AIStatus, ManufacturerSpecs, TechnicalSpecs, AppNotification } from '../types';
@@ -30,6 +31,7 @@ interface DashboardScreenProps {
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   user, car, invoices, notifications, onBackToGarage, onAddInvoice, onAssistance, onDeleteInvoice, onSellCar, onUpdateCar, onDeleteCar, onNotify
 }) => {
+  const [showLibrary, setShowLibrary] = useState(false);
   const [specs, setSpecs] = useState<ManufacturerSpecs | null>(null);
   const [isLoadingSpecs, setIsLoadingSpecs] = useState(false);
   const [activeReport, setActiveReport] = useState<'health' | 'tires' | 'fluids' | 'ct' | 'insurance' | 'parts' | 'photos' | null>(null);
@@ -129,6 +131,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     setShowDeleteConfirm(false);
     onDeleteInvoice(idToDelete);
   };
+
+  if (showLibrary) return <InvoicesListScreen car={car} invoices={invoices}
+    onBack={() => setShowLibrary(false)} onAdd={onAddInvoice} onDelete={onDeleteInvoice} />;
 
   return (
     <div className="flex-1 flex flex-col bg-nsp-bg w-full pb-32 overflow-y-auto relative">
@@ -265,7 +270,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
               { id: 'photos', icon: <ImageIcon size={18}/>, label: 'Photos', color: 'text-pink-400 bg-pink-400/10' },
               { id: 'invoices', icon: <FileText size={18}/>, label: 'Docs', color: 'text-cyan-400 bg-cyan-400/10' },
             ].map(item => (
-              <button key={item.id} onClick={() => item.id === 'invoices' ? window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }) : setActiveReport(item.id as any)} className="bg-nsp-card border border-nsp-border rounded-xl p-3 flex flex-col items-center text-center shadow-lg active:scale-95 transition-all relative">
+              <button key={item.id} onClick={() => item.id === 'invoices' ? setShowLibrary(true) : setActiveReport(item.id as any)} className="bg-nsp-card border border-nsp-border rounded-xl p-3 flex flex-col items-center text-center shadow-lg active:scale-95 transition-all relative">
                 {item.badge ? (
                    <div className="absolute top-2 right-2 bg-red-600 text-white w-5 h-5 rounded-full flex items-center justify-center text-[8px] font-black border border-nsp-card animate-pulse z-10">
                      {item.badge}
@@ -395,7 +400,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             {invoices.length === 0 ? (
                 <div className="p-10 border-2 border-dashed border-nsp-border rounded-[2rem] text-center text-[10px] text-gray-600 font-black uppercase tracking-widest">Historique Vide</div>
             ) : (
-                invoices.slice(0, 5).map(inv => (
+                [...invoices].sort((a,b) => b.date.localeCompare(a.date)).slice(0, 5).map(inv => (
                     <div key={inv.id} onClick={() => setViewingInvoice(inv)} className="bg-nsp-card p-5 rounded-3xl border border-nsp-border flex items-center justify-between shadow-md active:scale-95 transition-all group">
                         <div className="flex items-center gap-4">
                             <div className="w-12 h-12 rounded-xl bg-nsp-input flex items-center justify-center text-nsp-primary border border-white/5 group-hover:bg-nsp-primary group-hover:text-white transition-colors">
