@@ -208,7 +208,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
   };
 
   const visibleNotices = React.useMemo(()=>{
-    const active=new Map(cars.map(car=>[car.id,calculateMaintenanceStatus(car,invoices.filter(i=>i.carId===car.id),notifications)]));
+    const active=new Map<string,ReturnType<typeof calculateMaintenanceStatus>>(cars.map(car=>[car.id,calculateMaintenanceStatus(car,invoices.filter(i=>i.carId===car.id),notifications)] as const));
     return notifications.filter(n=>{
       if(n.actionDone) return false;
       if(!n.carId || !/^(task|deadline)_/.test(n.id)) return true;
