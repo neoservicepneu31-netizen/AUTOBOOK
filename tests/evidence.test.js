@@ -73,3 +73,18 @@ test('unreadable fields and fuel receipts cannot add phantom servicing',()=>{
  assert.equal(scan.form.km,'');assert.equal(scan.form.date,'');assert.equal(scan.work,'');
  assert.throws(()=>readScan({}));
 });
+import {invoicePlate,vehicleMatch} from '../services/invoiceEvidence.ts';
+test('Plaque de la facture normalisée sans changer le véhicule imposé par le client',()=>{
+ const scan=readScan({type:'maintenance',plate:' ab 123–CD ',carId:'foreign'});
+ assert.equal(scan.plate,'AB123CD');
+ assert.equal(vehicleMatch(scan.plate,'AB-123-CD'),'match');
+ assert.equal(vehicleMatch(scan.plate,'AB-124-CD'),'different');
+ assert.equal(Object.hasOwn(scan,'carId'),false);
+});
+test('Plaque absente ou ambiguë à confirmer, le plein reste lié au véhicule',()=>{
+ for(const plate of [null,'','N/A','illisible','AB-123-CD / EF-567-GH',{},'VF1LONG1234567890']){
+  assert.equal(invoicePlate(plate),'');
+  assert.equal(vehicleMatch(plate,'AB-123-CD'),'unknown');
+ }
+ assert.equal(readScan({type:'fuel',plate:'1234 AB 31'}).plate,'1234AB31');
+});
