@@ -22,19 +22,33 @@ test('refus de la production non confirmée et des environnements mélangés',()
   assert.throws(()=>projectFor({...env,AUTOBOOK_TEST_PROJECT:live.projectId}));
   assert.equal(projectFor(env).projectId,live.projectId);
 });
-test('quota partagé entre instances, limite par client, remise à zéro et concurrence',async()=>{
+function quotaFixture(){
   const rows=new Map();
   const request=async(url,body)=>{
     if(body.documents){
-      const [key]=body.documents;
-      return [rows.has(key)?{found:rows.get(key)}:{missing:key}];
+      return body.documents.map(key=>rows.has(key)?{found:rows.get(key)}:{missing:key}).reverse();
     }
-    const [{update,currentDocument}]=body.writes;
-    const old=rows.get(update.name);
-    if(old?.updateTime!==currentDocument.updateTime)throw {status:409};
-    rows.set(update.name,{...update,updateTime:String(Number(old?.updateTime||0)+1)});
+    assert.equal(body.writes.length,2);
+    for(const {update,currentDocument} of body.writes){
+      if(rows.get(update.name)?.updateTime!==currentDocument.updateTime)throw {status:409};
+    }
+    for(const {update} of body.writes){
+      rows.set(update.name,{...update,updateTime:String(Number(rows.get(update.name)?.updateTime||0)+1)});
+    }
   };
-  const use=(id='test',at=0)=>reserveAnalysis(id,at,request,async()=>'mock');
+  return (id='test',at=0)=>reserveAnalysis(id,at,request,async()=>'mock');
+}
+test('500 analyses partagées, dernière place concurrente et nouveau mois à Paris',async()=>{
+  const use=quotaFixture();
+  const at=Date.parse('2026-12-31T22:59:59Z');
+  for(let n=0;n<499;n++)await use('client'+n,at);
+  const result=await Promise.allSettled([use('a',at),use('b',at)]);
+  assert.equal(result.filter(r=>r.status==='fulfilled').length,1);
+  await assert.rejects(use('c',at),{status:402});
+  await use('c',at+1000);
+});
+test('quota partagé entre instances, limite par client, remise à zéro et concurrence',async()=>{
+  const use=quotaFixture();
   for(let n=0;n<10;n++)await use();
   await assert.rejects(use(),{status:429});
   await use('autre');

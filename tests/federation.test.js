@@ -18,7 +18,7 @@ test('OIDC uses the isolated provider and a fresh subject token without network'
   assert.equal(client.getServiceAccountEmail(),'autobook-server@demo-auto.iam.gserviceaccount.com');
 });
 test('production OIDC requires matching Firebase configuration',()=>{
-  const prod={...env,VERCEL_ENV:'production',AUTOBOOK_PRODUCTION_PROJECT:cfg.projectId,API_KEY:'fixture',
+  const prod={...env,VERCEL_ENV:'production',AUTOBOOK_PRODUCTION_PROJECT:cfg.projectId,AUTOBOOK_GEMINI_SERVER_KEY:'fixture',
     AUTOBOOK_MANAGER_EMAIL:'demo@example.invalid',AUTOBOOK_MANAGER_UIDS:'demo',AUTOBOOK_TRANSFERS:'off'};
   assert.deepEqual(missingReleaseSettings(prod,cfg.projectId,cfg),[]);
   assert.deepEqual(missingReleaseSettings(prod,cfg.projectId,{...cfg,projectId:'demo-other'}),['AUTOBOOK_OIDC']);
