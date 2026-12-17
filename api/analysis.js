@@ -39,6 +39,7 @@ const analyzeInvoiceImage = async (base64Data, mimeType = 'image/jpeg') => {
           Une facture peut réunir plusieurs catégories. Lis toutes les lignes et conserve les quantités, références et positions avant/arrière. Pour des pneus différents, précise chaque essieu dans chacun des champs. Distingue une vente de pneus d'un montage. Pour un procès-verbal de contrôle technique, relève la date de visite et la limite de validité, jamais la date d'édition à leur place. Pour un devis ou une recommandation, ne renseigne ni pièces ni opérations. Réponds en JSON strict :
           { 
             "type": "maintenance" | "fuel", 
+            "plate": "Immatriculation du véhicule facturé uniquement. Recopier exactement si lisible et unique, sinon chaîne vide. Ne jamais utiliser un VIN, numéro de facture ou de client.",
             "title": "Nom du garage ou enseigne uniquement",
             "work": "Liste détaillée en français de tous les travaux réellement effectués et pièces montées. Exclure recommandations, devis et travaux refusés.",
             "operations": tableau des codes des opérations effectivement réalisées uniquement parmi "oilChange" (vidange huile moteur, pas boîte), "tires" (montage ou remplacement pneumatiques uniquement), "inspection" (contrôle technique automobile périodique, pas pré-contrôle), "brakes" (liquide de frein), "coolant" (liquide de refroidissement), "belt" (distribution), "other" (autre opération), [] si rien,
