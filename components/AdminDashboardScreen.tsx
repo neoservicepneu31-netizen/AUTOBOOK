@@ -1,3 +1,5 @@
+import { matchesClient, privateEmail } from '../services/support';
+import {watchIdle} from '../services/idleLock.js';
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { User, Car, Invoice, AppNotification } from '../types';
@@ -16,23 +18,26 @@ import {
 
 interface AdminDashboardScreenProps {
   currentUser: User;
-  allUsers: User[];
-  allCars: Car[];
-  allInvoices: Invoice[];
   onLogout: () => void;
-  onUpdateUser: (user: User) => void;
-  onDeleteUser: (userId: string) => void;
-  onRefresh: () => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
 export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({ 
-  currentUser, allUsers, allCars, allInvoices, onLogout, onUpdateUser, onDeleteUser, onRefresh, onNotify
+  currentUser, onLogout, onNotify
 }) => {
+  const [allUsers,setAllUsers]=useState<User[]>([]);
+  const [allCars,setAllCars]=useState<Pick<Car,'id'|'name'|'ownerId'|'plate'|'initialKm'>[]>([]);
+  const [allInvoices,setAllInvoices]=useState<Pick<Invoice,'carId'>[]>([]);
+  const [rights,setRights]=useState({write:false,remove:false});
+  const [refresh,setRefresh]=useState(0);
+  const onRefresh=()=>setRefresh(n=>n+1);
+  const [reveal,setReveal]=useState(false);
+  const [locked,setLocked]=useState(false);
   const [activeTab, setActiveTab] = useState<'overview' | 'diffusion' | 'users' | 'requests' | 'setup'>('overview');
+  const [segment,setSegment]=useState('all');
   const [searchTerm, setSearchTerm] = useState('');
-  const [cloudStatus, setCloudStatus] = useState<'online' | 'syncing' | 'warning' | 'error'>('online');
-  const [isEmergencyAction, setIsEmergencyAction] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState<'online' | 'syncing' | 'warning' | 'error'>('syncing');
+
   const [diagnosticResult, setDiagnosticResult] = useState<{success: boolean, message: string, code?: string} | null>(null);
   const [isTestingCloud, setIsTestingCloud] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
@@ -43,15 +48,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const [isMessageModalOpen, setIsMessageModalOpen] = useState(false);
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [notificationData, setNotificationData] = useState({ title: '', message: '', type: 'info' as any });
-  const [resetConfirmation, setResetConfirmation] = useState<{ isOpen: boolean; user: User | null }>({ isOpen: false, user: null });
-  const [deleteUserConfirmation, setDeleteUserConfirmation] = useState<{ isOpen: boolean; userId: string | null }>({ isOpen: false, userId: null });
-  const [infoRequests, setInfoRequests] = useState([
-    { id: '1', userName: 'Jean Dupont', email: 'jean@dupont.fr', subject: 'Question sur l\'assistance', date: new Date().toISOString() },
-    { id: '2', userName: 'Marie Curie', email: 'marie@curie.fr', subject: 'Problème de connexion', date: new Date(Date.now() - 3600000).toISOString() }
-  ]);
-  
-  const isCloudActive = cloud.isConnected();
-  const isApiDisabled = cloud.isApiDisabled();
+  const infoRequests=allUsers.filter(u=>u.role==='user' && u.passwordResetRequested===true);
+  useEffect(()=>{
+    setReveal(false);setMessageText('');setIsMessageModalOpen(false);setIsNotificationModalOpen(false);
+    setNotificationData({title:'',message:'',type:'info'});
+  },[selectedUser?.id]);
+
 
   const publicUrl = useMemo(() => {
     let domain = customDomain.trim();
@@ -64,21 +66,51 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   }, [publicUrl]);
 
   useEffect(() => {
-    if (isApiDisabled) {
-      setCloudStatus('error');
-      return;
-    }
-    if (!isCloudActive) {
-      setCloudStatus('warning');
-      return;
-    }
-    const unsubscribe = cloud.listenToAllUsers(() => {
-      setCloudStatus('syncing');
-      onRefresh();
-      setTimeout(() => setCloudStatus('online'), 1000);
+    let live=true;
+    setCloudStatus('syncing');
+    const fail=(reason?:unknown)=>{
+      if(!live) return;
+      live=false;setCloudStatus('error');setAllUsers([]);setAllCars([]);setAllInvoices([]);setSelectedUser(null);
+      setSearchTerm('');setRights({write:false,remove:false});setReveal(false);
+      if(reason instanceof Error) onNotify('error','Console indisponible',reason.message);
+    };
+    cloud.manager('list').then(({users,cars,invoices,rights})=>{
+      if(!live) return;
+      setRights(rights);setAllUsers(users);setAllCars(cars);setAllInvoices(invoices);
+      setSelectedUser(prev=>users.find((u:User)=>u.id===prev?.id)||null);
+      setCloudStatus('online');
+    }).catch(fail);
+    window.addEventListener('offline',fail);
+    const check=()=>{ if(document.hidden){setReveal(false);setSearchTerm('');return;} if(document.visibilityState==='visible' && live) {
+      cloud.manager('session').catch(fail);
+    }};
+    document.addEventListener('visibilitychange',check);
+    const interval=setInterval(check,120000);
+    return ()=>{live=false;clearInterval(interval);document.removeEventListener('visibilitychange',check);window.removeEventListener('offline',fail);};
+  }, [refresh,currentUser.id]);
+
+  useEffect(()=>{
+    return watchIdle(window,document,()=>{
+      setLocked(true);setAllUsers([]);setAllCars([]);setAllInvoices([]);setSelectedUser(null);
+      setSearchTerm('');setCloudStatus('error');onLogout();
     });
-    return () => { if(unsubscribe) unsubscribe(); };
-  }, [onRefresh, isCloudActive, isApiDisabled]);
+  },[]);
+  useEffect(()=>{
+    if(!reveal)return;
+    const timer=setTimeout(()=>setReveal(false),30000);
+    return ()=>clearTimeout(timer);
+  },[reveal]);
+
+  const removeAccount=async (client:User)=>{
+    const confirmation=window.prompt('Suppression définitive du compte, des véhicules, factures et rappels. Pour confirmer, recopiez exactement '+client.email);
+    if(confirmation!==client.email || !window.confirm('Supprimer définitivement le compte de '+client.name+' ? Cette opération est irréversible.')) return;
+    setIsSendingMails(true);
+    try {
+      await cloud.manager('delete',{uid:client.id,email:confirmation,confirm:true});
+      setSelectedUser(null); onNotify('success','Compte supprimé','Suppression confirmée par le serveur.');
+    } catch(e) {onNotify('error','Suppression non confirmée',e instanceof Error?e.message:'Contrôlez la fiche.');}
+    finally {setIsSendingMails(false);onRefresh();}
+  };
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(publicUrl);
@@ -89,82 +121,26 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const handleInvitationMail = async (user: User) => {
     setIsSendingMails(true);
     try {
-      await emailService.send({
-        to: user.email,
-        subject: "Bienvenue sur AutoBook - Activez votre carnet de santé",
-        text: `Bonjour ${user.name},\n\nBienvenue sur AutoBook ! Scannez votre carte grise pour activer votre carnet de santé numérique et suivre l'entretien de votre véhicule.\n\nL'équipe AutoBook`,
-        html: `
-          <div style="font-family: sans-serif; padding: 20px; color: #333;">
-            <h2 style="color: #E63946;">Bienvenue sur AutoBook !</h2>
-            <p>Bonjour <strong>${user.name}</strong>,</p>
-            <p>Votre compte est prêt. Scannez votre carte grise dès maintenant pour activer votre carnet de santé numérique et suivre l'entretien de votre véhicule en toute simplicité.</p>
-            <div style="margin: 30px 0;">
-              <a href="${publicUrl}" style="background-color: #E63946; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">Accéder à mon Garage</a>
-            </div>
-            <p>L'équipe AutoBook</p>
-          </div>
-        `
-      });
+      if(!window.confirm('Envoyer une invitation à '+user.email+' ?')) return;
+      await emailService.send(user.id,user.email,'',true);
       onNotify('success', 'Email', `✅ Mail d'invitation envoyé avec succès à ${user.name}.`);
     } catch (error: any) {
       console.error("Email error:", error);
-      onNotify('error', 'Erreur Email', `❌ Erreur lors de l'envoi du mail : ${error.message}\n\nNote: Vérifiez que RESEND_API_KEY est bien configurée.`);
+      onNotify('error', 'Envoi non confirmé', 'Vérifiez la configuration du service de messagerie avant de réessayer.');
     } finally {
       setIsSendingMails(false);
     }
   };
 
   const handleResetPassword = async (user: User) => {
-    setIsSendingMails(true);
-    
-    try {
-      await cloud.resetPassword(user.email);
-      
-      const updatedUser = { 
-        ...user, 
-        passwordResetRequested: false 
-      };
-      
-      onUpdateUser(updatedUser);
-      onNotify('success', 'Mot de passe', `✅ Un lien de réinitialisation a été envoyé à ${user.email}.`);
-    } catch (error: any) {
-      console.error("Reset Password error:", error);
-      onNotify('error', 'Erreur', `❌ Erreur lors de l'envoi du lien : ${error.message}`);
-    } finally {
-      setIsSendingMails(false);
-    }
-  };
-
-  const handleResetAccount = async (user: User) => {
-    setResetConfirmation({ isOpen: true, user });
-  };
-
-  const confirmResetAccount = async () => {
-    const user = resetConfirmation.user;
-    if (!user) return;
-    
-    setResetConfirmation({ isOpen: false, user: null });
+    if(isSendingMails || !window.confirm('Demander un lien pour '+user.name+' ('+user.email+') ? Aucun document ne sera modifié.')) return;
     setIsSendingMails(true);
     try {
-      // Suppression de toutes les voitures et factures associées
-      const userCars = allCars.filter(c => c.ownerId === user.id);
-      for (const car of userCars) {
-        const carInvoices = allInvoices.filter(i => i.carId === car.id);
-        for (const inv of carInvoices) {
-          if (cloud.isConnected()) await cloud.deleteInvoice(inv.id);
-        }
-        if (cloud.isConnected()) await cloud.deleteCar(car.id);
-      }
-      
-      // Mise à jour locale (App.tsx s'en chargera via onRefresh ou le rechargement des données)
-      onNotify('success', 'Réinitialisation', `✅ Compte de ${user.name} réinitialisé avec succès (Garages et factures vidés).`);
-      onRefresh();
-    } catch (e) {
-      console.error("Reset account error", e);
-      onNotify('error', 'Erreur', "Erreur lors de la réinitialisation du compte.");
-    } finally {
-      setIsSendingMails(false);
-    }
+      await cloud.resetForClient(user.id,user.email);
+      onNotify('info','Lien demandé','Demande acceptée par Firebase. Vérifiez la réception avec le client avant de clôturer.');
+    } catch {
+      onNotify('error','Envoi non confirmé','Actualisez la fiche et vérifiez la connexion avant de réessayer.');
+    } finally {setIsSendingMails(false);}
   };
 
   const handleSendMessage = async (user: User) => {
@@ -172,21 +148,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
     setIsSendingMails(true);
     try {
-      await emailService.send({
-        to: user.email,
-        subject: "Message de l'administrateur AutoBook",
-        text: messageText,
-        html: `
-          <div style="font-family: sans-serif; padding: 20px; color: #333; border-left: 4px solid #E63946;">
-            <p>Bonjour <strong>${user.name}</strong>,</p>
-            <p>Vous avez reçu un nouveau message de l'équipe AutoBook :</p>
-            <div style="background-color: #f9f9f9; padding: 20px; border-radius: 12px; font-style: italic; margin: 20px 0; white-space: pre-wrap;">
-              ${messageText}
-            </div>
-            <p>L'équipe AutoBook</p>
-          </div>
-        `
-      });
+      if(!window.confirm('Envoyer ce message à '+user.email+' ?')) return;
+      await emailService.send(user.id,user.email,messageText);
       onNotify('success', 'Message', `✅ Message envoyé avec succès à ${user.email}.`);
       setMessageText('');
       setIsMessageModalOpen(false);
@@ -203,17 +166,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
     setIsSendingMails(true);
     try {
-      const newNotification: AppNotification = {
-        id: `notif_${Date.now()}`,
-        userId: user.id,
-        title: notificationData.title,
-        message: notificationData.message,
-        type: notificationData.type,
-        date: new Date().toISOString(),
-        read: false
-      };
-      
-      await cloud.sendNotification(newNotification);
+      await cloud.manager('notify',{uid:user.id,email:user.email, ...notificationData});
       onNotify('success', 'Notification', `✅ Notification envoyée dans l'application à ${user.name}.`);
       setNotificationData({ title: '', message: '', type: 'info' });
       setIsNotificationModalOpen(false);
@@ -246,16 +199,17 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const filteredUsers = useMemo(() => {
     return allUsers
       .filter(u => u.role !== 'admin')
-      .filter(u => u.name.toLowerCase().includes(searchTerm.toLowerCase()) || u.email.toLowerCase().includes(searchTerm.toLowerCase()))
+      .filter(u=>segment==='all'||(segment==='new' && isNew(u))||(segment==='empty' && !allCars.some(c=>c.ownerId===u.id))||(segment==='help'&&u.passwordResetRequested))
+      .filter(u => matchesClient(searchTerm,u,allCars.filter(c=>c.ownerId===u.id).map(c=>c.plate)))
       .sort((a, b) => {
         // Trier par date de création (du plus récent au plus ancien)
         const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
         const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
         return dateB - dateA;
       });
-  }, [allUsers, searchTerm]);
+  }, [allUsers, allCars, searchTerm,segment]);
 
-  const isNew = (user: User) => {
+  function isNew(user: User) {
     if (!user.createdAt) return false;
     const fortyEightHoursAgo = Date.now() - (48 * 60 * 60 * 1000);
     return new Date(user.createdAt).getTime() > fortyEightHoursAgo;
@@ -274,64 +228,72 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
     }
   };
 
+  if(locked)return <main className="p-6 text-white">Session verrouillée. <button onClick={onLogout}>Se déconnecter</button></main>;
   return (
     <div className="min-h-screen bg-[#070707] flex flex-col font-sans">
       {isSendingMails && (
         <div className="fixed inset-0 z-[1000] bg-black/85 backdrop-blur-xl flex flex-col items-center justify-center animate-fade-in">
            <div className="bg-nsp-card p-10 rounded-[3rem] border border-nsp-primary/30 flex flex-col items-center gap-6 shadow-2xl">
               <MailCheck size={48} className="text-nsp-primary animate-bounce" />
-              <p className="text-white font-black text-xs uppercase tracking-widest">Envoi de l'invitation...</p>
+              <p className="text-white font-black text-xs uppercase tracking-widest">Envoi en cours…</p>
            </div>
         </div>
       )}
 
-      <div className="bg-red-950/40 border-b border-red-900/30 p-6 flex justify-between items-center pt-safe-top backdrop-blur-md sticky top-0 z-50">
-        <div className="flex items-center gap-4">
-          <div className="bg-red-600 p-2.5 rounded-xl"><ShieldAlert className="text-white" size={24} /></div>
+      <div className="bg-red-950/40 border-b border-red-900/30 px-3 py-4 flex justify-between items-center gap-2 pt-safe-top backdrop-blur-md">
+        <div className="flex items-center gap-2">
+          <div className="bg-red-600 p-2 rounded-xl"><ShieldAlert className="text-white" size={24} /></div>
           <div>
-            <h1 className="text-xl font-black text-white uppercase leading-none">Console<span className="text-red-600">Pro</span></h1>
-            <p className="text-green-500 text-[8px] uppercase font-black tracking-widest mt-1">Surveillance en temps réel</p>
+            <h1 className="text-base min-[380px]:text-xl font-black text-white uppercase leading-none">Console<span className="text-red-600">Pro</span></h1>
+            <p className="text-green-400 text-[10px] uppercase font-bold mt-1">Gestion des comptes</p>
           </div>
         </div>
-        <button onClick={onLogout} className="text-white bg-red-600 px-4 py-2 rounded-xl font-black text-[10px] uppercase shadow-lg">
+        <button onClick={()=>{setLocked(true);onLogout();}} className="text-white bg-red-600 px-3 min-h-11 rounded-xl font-black text-[10px] uppercase shadow-lg">
           Déconnexion
         </button>
       </div>
 
-      <div className="flex border-b border-nsp-border px-4 bg-nsp-card/20 overflow-x-auto no-scrollbar backdrop-blur-sm sticky top-[84px] z-40">
+      <div className="grid grid-cols-6 border-b border-nsp-border bg-nsp-bg sticky top-0 z-40">
         {[
-          { id: 'overview', label: 'Surveillance', icon: <BarChart3 size={14}/> },
+          { id: 'overview', label: 'Suivi', icon: <BarChart3 size={14}/> },
           { id: 'users', label: 'Clients', icon: <Users size={14}/> },
-          { id: 'requests', label: 'Demandes', icon: <Mail size={14}/> },
+          { id: 'requests', label: 'Demandes ('+infoRequests.length+')', icon: <Mail size={14}/> },
           { id: 'diffusion', label: 'Diffusion', icon: <QrCode size={14}/> },
           { id: 'setup', label: 'Maintenance', icon: <LifeBuoy size={14}/> }
         ].map(tab => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id as any)} className={`py-4 px-6 text-[10px] font-black border-b-2 transition-all uppercase tracking-widest flex items-center gap-2 whitespace-nowrap ${activeTab === tab.id ? 'border-nsp-primary text-white' : 'border-transparent text-gray-600'}`}>
-            {tab.icon} {tab.label}
-          </button>
+          <button key={tab.id} aria-pressed={activeTab===tab.id} onClick={() => setActiveTab(tab.id as any)}
+              className={`min-h-12 px-1 py-2 text-[11px] font-bold border-b-2 flex flex-col items-center justify-center gap-1 leading-tight ${['setup','diffusion'].includes(tab.id)?'col-span-3':'col-span-2'} ${activeTab===tab.id?'border-nsp-primary bg-red-950/40 text-white':'border-transparent text-gray-300'}`}>
+              {tab.icon}<span>{tab.label}</span>
+            </button>
         ))}
       </div>
 
       <div className="flex-1 p-6 max-w-4xl mx-auto w-full pb-24">
+         <div className="mb-5 flex items-center justify-between gap-2 text-sm text-gray-300">
+           <span role="status">{cloudStatus==='online' ? 'Dernier relevé · '+allCars.length+' véhicules' : cloudStatus==='error' ? 'Données indisponibles' : 'Chargement…'}</span>
+           <button onClick={onRefresh} className="rounded-xl bg-white/10 p-3 text-white">Actualiser</button>
+         </div>
+         {cloudStatus==='online' && <>
+         {!rights.write && <p className="text-amber-300 text-sm mb-4">Mode consultation. Les envois et modifications sont désactivés.</p>}
          {activeTab === 'overview' && (
            <div className="space-y-6 animate-fade-in">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 gap-4">
                 <div className="bg-nsp-card border border-nsp-border p-5 rounded-2xl relative overflow-hidden">
-                   <span className="text-gray-500 text-[9px] uppercase font-black mb-1 block">Total Clients</span>
+                   <span className="text-gray-300 text-[11px] uppercase font-black mb-1 block">Total Clients</span>
                    <div className="text-2xl font-black text-white">{stats.totalUsers}</div>
                 </div>
-                <div className="bg-nsp-card border border-nsp-border p-5 rounded-2xl border-nsp-primary/30">
-                   <span className="text-nsp-primary text-[9px] uppercase font-black mb-1 block">Nouveaux (48h)</span>
+                <div className="relative bg-nsp-card border border-nsp-border p-5 rounded-2xl border-nsp-primary/30">
+                   <span className="text-nsp-primary text-[11px] uppercase font-black mb-1 block">Nouveaux (48h)</span>
                    <div className="text-2xl font-black text-white">{stats.newSignups}</div>
                    <div className="absolute top-2 right-2"><UserPlus size={12} className="text-nsp-primary" /></div>
                 </div>
-                <div className="bg-nsp-card border border-nsp-border p-5 rounded-2xl border-orange-500/30">
-                   <span className="text-orange-500 text-[9px] uppercase font-black mb-1 block">Mots de passe</span>
+                <div className="relative bg-nsp-card border border-nsp-border p-5 rounded-2xl border-orange-500/30">
+                   <span className="text-orange-500 text-[11px] uppercase font-black mb-1 block">Aide à la connexion</span>
                    <div className="text-2xl font-black text-white">{stats.resetRequests}</div>
                    <div className="absolute top-2 right-2"><KeyRound size={12} className="text-orange-500" /></div>
                 </div>
-                <div className="bg-nsp-card border border-nsp-border p-5 rounded-2xl border-red-500/20">
-                   <span className="text-red-500 text-[9px] uppercase font-black mb-1 block">Garages Vides</span>
+                <div className="relative bg-nsp-card border border-nsp-border p-5 rounded-2xl border-red-500/20">
+                   <span className="text-red-500 text-[11px] uppercase font-black mb-1 block">Garages Vides</span>
                    <div className="text-2xl font-black text-white">{stats.inactiveUsers}</div>
                 </div>
               </div>
@@ -350,19 +312,19 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                   {allUsers.filter(u => u.role !== 'admin').sort((a,b) => (new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())).slice(0, 5).map(u => (
                     <div key={u.id} className="flex items-center gap-4 p-4 bg-nsp-input/30 rounded-xl border border-white/5 group">
                        <div className="w-10 h-10 rounded-lg bg-nsp-input flex items-center justify-center text-sm font-black text-nsp-primary">{u.name.charAt(0)}</div>
-                       <div className="flex-1">
+                       <div className="flex-1 min-w-0 break-words">
                           <p className="text-[10px] text-white font-bold uppercase flex items-center gap-2">
                             {u.name}
-                            {isNew(u) && <span className="text-[7px] bg-nsp-primary text-white px-1.5 py-0.5 rounded-full">NOUVEAU</span>}
+                            {isNew(u) && <span className="text-[10px] bg-nsp-primary text-white px-1.5 py-0.5 rounded-full">NOUVEAU</span>}
                           </p>
-                          <p className="text-[8px] text-gray-500 font-bold uppercase mt-0.5">{u.email}</p>
+                          <p className="text-[11px] text-gray-300 font-bold uppercase mt-0.5">{privateEmail(u.email)}</p>
                        </div>
-                       <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                       <div className="flex gap-1">
                          {u.passwordResetRequested && (
-                           <button onClick={() => handleResetPassword(u)} className="p-2 bg-orange-500/10 text-orange-500 rounded-lg" title="Réinitialiser le mot de passe"><KeyRound size={16} /></button>
+                           <button disabled={!rights.write} onClick={() => handleResetPassword(u)} className="p-2 bg-orange-500/10 text-orange-500 rounded-lg" title="Envoyer un lien de réinitialisation"><KeyRound size={16} /></button>
                          )}
-                         <button onClick={() => handleInvitationMail(u)} className="p-2 bg-nsp-primary/10 text-nsp-primary rounded-lg" title="Inviter à remplir le garage"><Mail size={16} /></button>
-                         <button onClick={() => setSelectedUser(u)} className="p-2 bg-nsp-input text-white rounded-lg"><Eye size={16}/></button>
+                         <button disabled={!rights.write} onClick={() => handleInvitationMail(u)} className="p-2 bg-nsp-primary/10 text-nsp-primary rounded-lg" title="Inviter à remplir le garage"><Mail size={16} /></button>
+                         <button aria-label={"Ouvrir la fiche de "+u.name} onClick={() => setSelectedUser(u)} className="p-2 bg-nsp-input text-white rounded-lg"><Eye size={16}/></button>
                        </div>
                     </div>
                   ))}
@@ -374,10 +336,15 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
          {activeTab === 'users' && (
            <div className="space-y-4 animate-fade-in">
               <div className="bg-nsp-input p-5 rounded-[2rem] flex items-center gap-4 border border-nsp-border">
-                <Search size={22} className="text-gray-500" />
-                <input type="text" placeholder="Chercher un client (Nom ou Email)..." className="bg-transparent text-white outline-none text-sm font-bold w-full" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+                <Search size={22} className="text-gray-300" />
+                <input type="text" placeholder="Nom, e-mail ou plaque" className="bg-transparent text-white outline-none text-sm font-bold w-full" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {[['all','Tous'],['new','Nouveaux (48 h)'],['help','À aider'],['empty','Garage vide']].map(([value,label])=>
+                <button key={value} aria-pressed={segment===value} className={'rounded-xl text-xs px-3 py-2 text-white '+(segment===value?'bg-red-700':'bg-white/10')} onClick={()=>setSegment(value)}>{label}</button>)}
               </div>
               <div className="grid grid-cols-1 gap-2">
+                <p className="text-sm text-gray-300">{filteredUsers.length} résultat(s) sur {allUsers.length}</p>
                 {filteredUsers.map(u => {
                   const userCars = allCars.filter(c => c.ownerId === u.id);
                   const userInvoices = allInvoices.filter(inv => userCars.some(c => c.id === inv.carId));
@@ -385,22 +352,22 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                   const newUser = isNew(u);
                   return (
                     <div key={u.id} className={`bg-nsp-card p-4 rounded-2xl border transition-all flex justify-between items-center group ${newUser ? 'border-nsp-primary/40' : 'border-nsp-border'}`}>
-                      <div className="flex items-center gap-4 cursor-pointer" onClick={() => setSelectedUser(u)}>
+                      <div className="flex items-center gap-4 cursor-pointer" aria-label={"Ouvrir la fiche de "+u.name} onClick={() => setSelectedUser(u)}>
                         <div className="w-10 h-10 bg-nsp-input rounded-xl flex items-center justify-center font-black text-nsp-primary">{u.name.charAt(0)}</div>
                         <div>
                           <p className="text-white font-bold text-xs uppercase flex items-center gap-2">
                             {u.name}
-                            {newUser && <span className="text-[7px] bg-nsp-primary text-white px-1.5 py-0.5 rounded-full font-black">NOUVEAU</span>}
-                            {!hasCar && <span className="text-[7px] bg-red-600/20 text-red-500 border border-red-500/20 px-1.5 py-0.5 rounded-full font-black">GARAGE VIDE</span>}
+                            {newUser && <span className="text-[10px] bg-nsp-primary text-white px-1.5 py-0.5 rounded-full font-black">NOUVEAU</span>}
+                            {!hasCar && <span className="text-[10px] bg-red-600/20 text-red-500 border border-red-500/20 px-1.5 py-0.5 rounded-full font-black">GARAGE VIDE</span>}
                           </p>
                           <div className="flex items-center gap-3 mt-1">
-                            <p className="text-[9px] text-gray-500">{u.email}</p>
+                            <p className="text-[11px] text-gray-300 break-all">{privateEmail(u.email)}</p>
                             {hasCar && (
                               <div className="flex items-center gap-2">
-                                <span className="text-[8px] bg-white/5 text-gray-400 px-1.5 py-0.5 rounded flex items-center gap-1">
+                                <span className="text-[11px] bg-white/5 text-gray-400 px-1.5 py-0.5 rounded flex items-center gap-1">
                                   <CarIcon size={8} /> {userCars.length}
                                 </span>
-                                <span className="text-[8px] bg-white/5 text-gray-400 px-1.5 py-0.5 rounded flex items-center gap-1">
+                                <span className="text-[11px] bg-white/5 text-gray-400 px-1.5 py-0.5 rounded flex items-center gap-1">
                                   <History size={8} /> {userInvoices.length}
                                 </span>
                               </div>
@@ -410,11 +377,11 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                       </div>
                       <div className="flex gap-2">
                         {!hasCar && (
-                           <button onClick={() => handleInvitationMail(u)} className="p-2.5 bg-nsp-primary/10 text-nsp-primary rounded-lg hover:bg-nsp-primary hover:text-white transition-all">
+                           <button disabled={!rights.write} onClick={() => handleInvitationMail(u)} className="p-2.5 bg-nsp-primary/10 text-nsp-primary rounded-lg hover:bg-nsp-primary hover:text-white transition-all">
                               <Mail size={16} />
                            </button>
                         )}
-                        <button onClick={() => setSelectedUser(u)} className="p-2.5 bg-nsp-input rounded-lg text-white">
+                        <button aria-label={"Ouvrir la fiche de "+u.name} onClick={() => setSelectedUser(u)} className="p-2.5 bg-nsp-input rounded-lg text-white">
                            <ChevronRight size={16} />
                         </button>
                       </div>
@@ -427,41 +394,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
          {activeTab === 'requests' && (
             <div className="space-y-4 animate-fade-in">
-              <h3 className="text-white font-black text-[10px] uppercase tracking-widest mb-4 flex items-center gap-2"><Mail size={14} className="text-nsp-primary" /> Demandes d'informations</h3>
-              {infoRequests.length === 0 ? (
-                <div className="bg-nsp-card border border-nsp-border p-10 rounded-3xl text-center">
-                  <Mail size={32} className="text-gray-600 mx-auto mb-4" />
-                  <p className="text-gray-500 text-[10px] font-black uppercase">Aucune demande en attente</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {infoRequests.map(req => (
-                    <div key={req.id} className="bg-nsp-card border border-nsp-border p-5 rounded-2xl flex justify-between items-center group">
-                      <div>
-                        <p className="text-white font-black text-[10px] uppercase">{req.subject}</p>
-                        <p className="text-gray-500 text-[8px] font-bold uppercase mt-1">{req.userName} • {req.email}</p>
-                        <p className="text-nsp-primary text-[7px] font-bold uppercase mt-2">{new Date(req.date).toLocaleString()}</p>
-                      </div>
-                      <button 
-                        onClick={() => {
-                          const u = allUsers.find(u => u.email === req.email);
-                          if (u) {
-                            setSelectedUser(u);
-                            setActiveTab('users');
-                          } else {
-                            onNotify('error', 'Erreur', "Client non trouvé dans la base.");
-                          }
-                        }}
-                        className="p-3 bg-nsp-primary/10 text-nsp-primary rounded-xl hover:bg-nsp-primary hover:text-white transition-all"
-                      >
-                        <ArrowRight size={16} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <h3 className="font-bold text-white">Aide à la connexion</h3>
+              <p className="text-sm text-gray-300">Demandes signalées depuis le garage ou par le gérant. Les erreurs de saisie et les liens demandés en autonomie restent privés.</p>
+              {!infoRequests.length && <p className="text-white">Aucune demande en attente</p>}
+              {infoRequests.map(u=><button key={u.id} onClick={()=>setSelectedUser(u)} className="block rounded-xl bg-nsp-card p-4 text-left w-full text-white">{u.name} · {privateEmail(u.email)} →</button>)}
             </div>
-          )}
+         )}
 
          {activeTab === 'diffusion' && (
            <div className="space-y-8 animate-fade-in text-center max-w-sm mx-auto">
@@ -504,20 +442,6 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                      {isTestingCloud ? <Loader2 size={16} className="animate-spin" /> : <SearchCode size={16}/>} 
                      Tester la connexion Cloud
                    </button>
-                   <button 
-                     onClick={async () => {
-                       try {
-                         const res = await fetch('/api/health');
-                         const data = await res.json();
-                         onNotify('info', 'API Health', `API Health: ${JSON.stringify(data)}`);
-                       } catch (e: any) {
-                         onNotify('error', 'API Health Error', `API Health Error: ${e.message}`);
-                       }
-                     }}
-                     className="w-full bg-nsp-input border border-white/10 text-white py-4 rounded-xl font-black text-[10px] uppercase flex items-center justify-center gap-2"
-                   >
-                     <ShieldCheck size={16}/> Tester l'API (Health)
-                   </button>
                    {diagnosticResult && (
                      <div className={`mt-4 p-4 rounded-xl border text-[10px] font-bold uppercase tracking-wider ${diagnosticResult.success ? 'bg-green-500/10 border-green-500/30 text-green-500' : 'bg-red-500/10 border-red-500/30 text-red-500'}`}>
                        <div className="flex items-center gap-2 mb-2">
@@ -525,19 +449,20 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                          {diagnosticResult.success ? 'Diagnostic Positif' : 'Diagnostic Négatif'}
                        </div>
                        <p className="opacity-80">{diagnosticResult.message}</p>
-                       {diagnosticResult.code && <p className="mt-1 text-[8px] opacity-60">Code d'erreur: {diagnosticResult.code}</p>}
+                       {diagnosticResult.code && <p className="mt-1 text-[11px] opacity-60">Code d'erreur: {diagnosticResult.code}</p>}
                      </div>
                    )}
                  </div>
               </div>
             </div>
          )}
+         </>}
       </div>
 
-      {selectedUser && (
-        <div className="fixed inset-0 z-[100] bg-black/98 flex flex-col animate-fade-in overflow-y-auto pt-safe-top">
+      {selectedUser && cloudStatus==='online' && (
+        <div className="fixed inset-0 z-[100] bg-black flex flex-col animate-fade-in overflow-y-auto pt-safe-top">
           <header className="flex justify-between items-center p-6 border-b border-white/5">
-            <button onClick={() => setSelectedUser(null)} className="p-3 bg-nsp-input rounded-xl text-white"><X size={20}/></button>
+            <button aria-label="Fermer la fiche" onClick={() => setSelectedUser(null)} className="p-3 bg-nsp-input rounded-xl text-white"><X size={20}/></button>
             <h3 className="text-white font-black text-[10px] uppercase">Fiche Client</h3>
             <div className="w-10"></div>
           </header>
@@ -546,15 +471,16 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                <div className="text-center mb-6">
                  <div className="w-20 h-20 bg-nsp-input rounded-full mx-auto flex items-center justify-center text-3xl font-black text-nsp-primary mb-4">{selectedUser.name.charAt(0)}</div>
                  <h2 className="text-2xl font-black text-white uppercase">{selectedUser.name}</h2>
-                 <p className="text-gray-500 text-xs mb-2">{selectedUser.email}</p>
-                 <p className="text-[8px] text-gray-600 uppercase font-black tracking-widest">ID: {selectedUser.id}</p>
+                 <p className="text-gray-300 text-xs mb-2">{reveal?selectedUser.email:privateEmail(selectedUser.email)}</p>
+                 <button className="text-sm p-2 text-white underline" onClick={()=>setReveal(!reveal)}>{reveal?'Masquer':'Afficher'} l’adresse</button>
+                 <p className="text-[11px] text-gray-400 uppercase font-black tracking-widest">ID: {selectedUser.id}</p>
                </div>
                
                {/* Garage Details */}
                <div className="mb-8 space-y-4">
                  <h3 className="text-white font-black text-[10px] uppercase tracking-widest border-b border-white/5 pb-2">Garage du Client</h3>
                  {allCars.filter(c => c.ownerId === selectedUser.id).length === 0 ? (
-                   <p className="text-center py-4 text-gray-600 text-[10px] font-black uppercase">Garage Vide</p>
+                   <p className="text-center py-4 text-gray-400 text-[10px] font-black uppercase">Garage Vide</p>
                  ) : (
                    <div className="space-y-3">
                      {allCars.filter(c => c.ownerId === selectedUser.id).map(car => {
@@ -564,17 +490,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                            <div className="flex justify-between items-start mb-2">
                              <div>
                                <p className="text-white font-bold text-xs uppercase">{car.name}</p>
-                               <p className="text-[9px] text-nsp-primary font-mono font-bold">{car.plate}</p>
+                               <p className="text-[11px] text-nsp-primary font-mono font-bold">{car.plate}</p>
                              </div>
                              <div className="text-right">
-                               <p className="text-[8px] text-gray-500 font-black uppercase">{carInvoices.length} Documents</p>
-                               <p className="text-[8px] text-gray-500 font-black uppercase">{car.initialKm.toLocaleString()} KM Initial</p>
+                               <p className="text-[11px] text-gray-300 font-black uppercase">{carInvoices.length} Documents</p>
+                               <p className="text-[11px] text-gray-300 font-black uppercase">{car.initialKm.toLocaleString()} KM Initial</p>
                              </div>
-                           </div>
-                           <div className="flex gap-2 overflow-x-auto no-scrollbar pt-2">
-                              {car.photos.front && <img src={safeBase64ToBlobUrl(car.photos.front)} className="w-12 h-12 rounded-lg object-cover border border-white/10" referrerPolicy="no-referrer" />}
-                              {car.photos.back && <img src={safeBase64ToBlobUrl(car.photos.back)} className="w-12 h-12 rounded-lg object-cover border border-white/10" referrerPolicy="no-referrer" />}
-                              {car.photos.engine && <img src={safeBase64ToBlobUrl(car.photos.engine)} className="w-12 h-12 rounded-lg object-cover border border-white/10" referrerPolicy="no-referrer" />}
                            </div>
                          </div>
                        );
@@ -584,8 +505,15 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                </div>
 
                <div className="space-y-3">
+                  {!rights.write && <p className="text-sm text-amber-300">Consultation uniquement</p>}
+                  <fieldset disabled={!rights.write} className="space-y-3 disabled:opacity-60">
+                  <p className="text-sm text-gray-300">Le client choisit son mot de passe. Ne lui demandez ni code, ni lien, ni document par e-mail.</p>
+                  <button className="w-full rounded-xl bg-white/10 p-4 text-sm text-white" onClick={async()=>{
+                    try {await cloud.manager('support',{uid:selectedUser.id,email:selectedUser.email,pending:!selectedUser.passwordResetRequested});onRefresh();}
+                    catch {onNotify('error','Suivi','Modification non confirmée.');}
+                  }}>{selectedUser.passwordResetRequested?'Clôturer la demande':'Ouvrir une demande de support'}</button>
                   <button onClick={() => handleResetPassword(selectedUser)} className="w-full bg-orange-500 text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
-                    <KeyRound size={16} /> Réinitialiser le mot de passe
+                    <KeyRound size={16} /> Envoyer un lien de réinitialisation
                   </button>
                   <button onClick={() => setIsMessageModalOpen(true)} className="w-full bg-nsp-primary text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <Send size={16} /> Envoyer un message / Question
@@ -596,13 +524,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                   <button onClick={() => handleInvitationMail(selectedUser)} className="w-full bg-nsp-input text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <Mail size={16} /> Envoyer mail d'invitation
                   </button>
-                  <button onClick={() => handleResetAccount(selectedUser)} className="w-full bg-orange-600/10 text-orange-500 p-5 rounded-2xl font-black text-[10px] uppercase border border-orange-500/10">Réinitialiser le compte (Vider garage)</button>
-                  <button 
-                    onClick={() => setDeleteUserConfirmation({ isOpen: true, userId: selectedUser.id })} 
-                    className="w-full bg-red-600/10 text-red-500 p-5 rounded-2xl font-black text-[10px] uppercase border border-red-500/10"
-                  >
-                    Supprimer définitivement le compte
-                  </button>
+                  </fieldset>
+                  {rights.remove && <details className="mt-8 border-t border-red-900 pt-5">
+                    <summary className="cursor-pointer text-red-300">Gestion définitive du compte</summary>
+                    <p className="py-3 text-sm text-gray-300">Pour un oubli de mot de passe, utilisez le lien de réinitialisation. La suppression nécessite une connexion Google de moins de cinq minutes.</p>
+                    <button className="rounded-xl border border-red-600 p-3 text-red-300" onClick={()=>removeAccount(selectedUser)}>Supprimer le compte et ses données</button>
+                  </details>}
                </div>
             </div>
           </div>
@@ -648,7 +575,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
             
             <div className="space-y-4 mb-6">
               <div>
-                <label className="text-gray-500 text-[8px] font-black uppercase mb-1 block">Titre de l'alerte</label>
+                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Titre de l'alerte</label>
                 <input 
                   type="text" 
                   className="w-full bg-nsp-input border border-white/10 rounded-xl p-3 text-white text-xs font-bold outline-none focus:border-nsp-success/50"
@@ -659,13 +586,13 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
               </div>
               
               <div>
-                <label className="text-gray-500 text-[8px] font-black uppercase mb-1 block">Type d'alerte</label>
+                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Type d'alerte</label>
                 <div className="flex gap-2">
                   {['info', 'warning', 'error', 'success'].map(type => (
                     <button 
                       key={type}
                       onClick={() => setNotificationData({...notificationData, type})}
-                      className={`flex-1 py-2 rounded-lg text-[8px] font-black uppercase border transition-all ${notificationData.type === type ? 'bg-white text-black border-white' : 'bg-nsp-input text-gray-500 border-white/5'}`}
+                      className={`flex-1 py-2 rounded-lg text-[11px] font-black uppercase border transition-all ${notificationData.type === type ? 'bg-white text-black border-white' : 'bg-nsp-input text-gray-300 border-white/5'}`}
                     >
                       {type}
                     </button>
@@ -674,7 +601,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
               </div>
 
               <div>
-                <label className="text-gray-500 text-[8px] font-black uppercase mb-1 block">Message</label>
+                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Message</label>
                 <textarea
                   className="w-full bg-nsp-input border border-white/10 rounded-xl p-3 text-white text-xs font-bold min-h-[100px] outline-none focus:border-nsp-success/50"
                   placeholder="Expliquez ce que le client doit faire..."
@@ -702,45 +629,6 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
         </div>
       )}
 
-      {resetConfirmation.isOpen && (
-        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-nsp-card w-full max-w-sm rounded-[2.5rem] border border-white/10 p-8 shadow-2xl">
-            <div className="flex justify-center mb-6">
-              <div className="p-3 rounded-2xl bg-orange-500/10 text-orange-500">
-                <AlertTriangle size={32} />
-              </div>
-            </div>
-            <h3 className="text-xl font-black text-white uppercase tracking-tight mb-2 text-center">Réinitialiser le compte ?</h3>
-            <p className="text-gray-400 text-sm font-medium leading-relaxed mb-8 text-center">
-              Voulez-vous vraiment RÉINITIALISER le compte de {resetConfirmation.user?.name} ? Toutes ses voitures et factures seront supprimées définitivement.
-            </p>
-            <div className="flex flex-col gap-3">
-              <button onClick={confirmResetAccount} className="w-full py-4 bg-orange-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg">Réinitialiser</button>
-              <button onClick={() => setResetConfirmation({ isOpen: false, user: null })} className="w-full py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest text-gray-500 hover:text-white">Annuler</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {deleteUserConfirmation.isOpen && (
-        <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-nsp-card w-full max-w-sm rounded-[2.5rem] border border-white/10 p-8 shadow-2xl">
-            <div className="flex justify-center mb-6">
-              <div className="p-3 rounded-2xl bg-red-500/10 text-red-500">
-                <Trash2 size={32} />
-              </div>
-            </div>
-            <h3 className="text-xl font-black text-white uppercase tracking-tight mb-2 text-center">Supprimer le client ?</h3>
-            <p className="text-gray-400 text-sm font-medium leading-relaxed mb-8 text-center">
-              Voulez-vous vraiment supprimer ce client ? Cette action est irréversible.
-            </p>
-            <div className="flex flex-col gap-3">
-              <button onClick={() => { onDeleteUser(deleteUserConfirmation.userId!); setSelectedUser(null); setDeleteUserConfirmation({ isOpen: false, userId: null }); }} className="w-full py-4 bg-red-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg">Supprimer</button>
-              <button onClick={() => setDeleteUserConfirmation({ isOpen: false, userId: null })} className="w-full py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest text-gray-500 hover:text-white">Annuler</button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

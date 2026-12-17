@@ -35,17 +35,19 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
     return url.includes('application/pdf') || url.substring(0, 30).includes('JVBER');
   };
 
+  const attachment=viewingItem?.url?safeBase64ToBlobUrl(viewingItem.url):'';
   const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
   const initialDocs = useMemo(() => {
     const docs = [];
+    if (car.insurance?.greenCardUrl) docs.push({ title: "Assurance", url: car.insurance.greenCardUrl, type: "ASSURANCE" });
     if (car.grayCardUrl) docs.push({ title: 'Carte Grise', url: car.grayCardUrl, type: 'OFFICIEL' });
     if (car.photos.front) docs.push({ title: 'Angle Avant', url: car.photos.front, type: 'IDENTITÉ' });
     if (car.photos.back) docs.push({ title: 'Angle Arrière', url: car.photos.back, type: 'IDENTITÉ' });
     if (car.photos.left) docs.push({ title: 'Angle Gauche', url: car.photos.left, type: 'IDENTITÉ' });
     if (car.photos.right) docs.push({ title: 'Angle Droit', url: car.photos.right, type: 'IDENTITÉ' });
     if (car.photos.engine) docs.push({ title: 'Compartiment Moteur', url: car.photos.engine, type: 'MÉCANIQUE' });
-    car.photos.damages.forEach((dmg, idx) => {
+    car.photos.damages?.forEach((dmg, idx) => {
       docs.push({ title: `Dommage #${idx + 1}`, url: dmg, type: 'ÉTAT' });
     });
     return docs;
@@ -69,23 +71,23 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
   };
 
   return (
-    <div className="h-[100dvh] bg-nsp-bg flex flex-col w-full relative overflow-hidden">
-      <header className="bg-nsp-card border-b border-nsp-border p-6 pt-safe-top sticky top-0 z-40">
-        <div className="flex items-center justify-between mb-6">
-          <button onClick={onBack} className="p-3 bg-nsp-input rounded-2xl text-nsp-sub"><ArrowLeft size={20}/></button>
-          <div className="text-center">
-            <h2 className="text-lg font-black text-white uppercase tracking-widest leading-none">BIBLIOTHÈQUE</h2>
-            <p className="text-[9px] text-nsp-primary font-black uppercase mt-1 tracking-widest">{car.name}</p>
+    <div className="ab-client h-[100dvh] flex flex-col w-full relative overflow-hidden">
+      <header className="sticky top-0 z-40">
+        <div className="ab-head justify-between">
+          <button aria-label="Retour" onClick={onBack} className="p-3 bg-nsp-input rounded-2xl text-nsp-sub"><ArrowLeft size={20}/></button>
+          <div className="text-center min-w-0">
+            <h2 className="text-lg font-black text-white uppercase tracking-widest leading-none">Mes factures</h2>
+            <p className="truncate">{car.name}</p>
           </div>
-          <button onClick={onAdd} className="p-3 bg-nsp-primary rounded-2xl text-white shadow-lg"><Plus size={20}/></button>
+          <button aria-label="Ajouter une facture" onClick={onAdd} className="p-3 bg-nsp-primary rounded-2xl text-white shadow-lg"><Plus size={20}/></button>
         </div>
 
-        <div className="flex bg-nsp-input p-1 rounded-2xl overflow-x-auto no-scrollbar">
+        <div className="ab-filters">
           {(['all', 'maintenance', 'fuel', 'dossier'] as const).map(type => (
             <button 
               key={type}
               onClick={() => setFilter(type)}
-              className={`flex-1 py-3 px-4 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${filter === type ? 'bg-nsp-primary text-white shadow-md' : 'text-gray-500'}`}
+              aria-pressed={filter===type}
             >
               {type === 'all' ? 'Tout' : type === 'maintenance' ? 'Entretien' : type === 'fuel' ? 'Carburant' : 'Dossier'}
             </button>
@@ -93,15 +95,15 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-6 pb-32 space-y-6">
+      <div className="flex-1 overflow-y-auto p-3 pt-0 pb-32 space-y-4">
         {filter !== 'dossier' && (
-          <div className="bg-gradient-to-br from-nsp-primary/20 to-nsp-card p-8 rounded-[2.5rem] border border-nsp-primary/20 shadow-2xl relative overflow-hidden">
+          <div className="ab-panel relative">
             <div className="relative z-10">
-              <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Dépenses Cumulées ({filteredInvoices.length} docs)</p>
-              <h3 className="text-4xl font-black text-white tracking-tighter">{totalSpend.toLocaleString()}€</h3>
+              <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Dépenses enregistrées</p>
+              <h3 className="text-4xl font-black text-white tracking-tighter">{totalSpend.toLocaleString('fr-FR',{style:'currency',currency:'EUR'})}</h3>
               <div className="mt-4 flex items-center gap-2">
                 <Sparkles size={14} className="text-nsp-primary" />
-                <span className="text-[9px] text-nsp-sub font-bold uppercase tracking-widest">Valeur certifiée du véhicule</span>
+                <span className="text-[9px] text-nsp-sub font-bold uppercase tracking-widest">{filteredInvoices.length} justificatif{filteredInvoices.length>1 ? 's' : ''} · {car.plate}</span>
               </div>
             </div>
             <div className="absolute top-[-20%] right-[-10%] w-40 h-40 bg-nsp-primary/20 blur-[50px] rounded-full"></div>
@@ -115,11 +117,11 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                 <div 
                   key={idx} 
                   onClick={() => setViewingItem({ title: doc.title, url: doc.url, type: doc.type })}
-                  className="bg-nsp-card p-5 rounded-3xl border border-nsp-border flex items-center justify-between group hover:border-nsp-primary transition-all active:scale-[0.98] shadow-lg cursor-pointer"
+                  className="bg-[#222326] p-3 rounded-xl border border-nsp-border flex items-center justify-between group hover:border-nsp-primary transition-all active:scale-[0.98] shadow-lg cursor-pointer"
                 >
                   <div className="flex items-center gap-4">
                     <div className="w-14 h-14 rounded-2xl overflow-hidden bg-nsp-input relative shrink-0 flex items-center justify-center border border-white/5">
-                      <img src={safeBase64ToBlobUrl(doc.url)} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" alt={doc.title} referrerPolicy="no-referrer" />
+                      {isPDF(doc.url)?<FileText size={22}/>:<img src={safeBase64ToBlobUrl(doc.url)} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" alt={doc.title} referrerPolicy="no-referrer" />}
                     </div>
                     <div>
                       <h4 className="text-white font-bold text-sm uppercase tracking-tight">{doc.title}</h4>
@@ -147,7 +149,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   km: inv.km, 
                   date: inv.date 
                 })}
-                className="bg-nsp-card p-5 rounded-3xl border border-nsp-border flex items-center justify-between group hover:border-nsp-primary transition-all active:scale-[0.98] shadow-lg cursor-pointer"
+                className="bg-[#222326] p-3 rounded-xl border border-nsp-border flex items-center justify-between group hover:border-nsp-primary transition-all active:scale-[0.98] shadow-lg cursor-pointer"
               >
                 <div className="flex items-center gap-4 overflow-hidden">
                   <div className="w-14 h-14 rounded-2xl overflow-hidden bg-nsp-input relative shrink-0 flex items-center justify-center border border-white/5">
@@ -165,7 +167,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   </div>
                   <div className="overflow-hidden">
                     <h4 className="text-white font-bold text-sm uppercase truncate tracking-tight">{inv.title}</h4>
-                    <p className="text-[10px] text-gray-500 mt-1">{inv.work && <span className="block text-gray-300 whitespace-pre-line">{inv.work}</span>}{inv.date} • {inv.km.toLocaleString()} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
+                    <p className="text-xs text-gray-300 mt-1">{inv.work && <span className="block text-gray-300 whitespace-pre-line">{inv.work}</span>}{inv.date} • {inv.km.toLocaleString()} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
@@ -180,20 +182,20 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
 
       {/* --- UNIFIED VIEWER (PDF RENDERING ENABLED) --- */}
       {viewingItem && (
-        <div className="fixed inset-0 z-[1000] bg-black/98 flex flex-col animate-fade-in overflow-hidden pt-safe-top">
+        <div className="fixed inset-0 z-[1000] bg-black flex flex-col animate-fade-in overflow-hidden pt-safe-top">
           <header className="flex justify-between items-center p-6 bg-black/80 border-b border-white/10 z-[1001]">
             <button 
-              onClick={() => { setViewingItem(null); setIsZoomed(false); }} 
+              aria-label="Fermer le document" onClick={() => { setViewingItem(null); setIsZoomed(false); }}
               className="p-3 bg-nsp-input rounded-2xl text-white hover:bg-nsp-primary transition-colors shadow-lg"
             >
               <X size={24}/>
             </button>
             <div className="text-center">
                <h3 className="text-white font-black text-xs uppercase tracking-[0.2em] truncate max-w-[150px]">{viewingItem.title}</h3>
-               <p className="text-[9px] text-nsp-primary font-black uppercase mt-1 tracking-widest">Archive Certifiée</p>
+               <p className="text-[9px] text-nsp-primary font-black uppercase mt-1 tracking-widest">Document archivé</p>
             </div>
             <div className="flex gap-2">
-              {!isPDF(viewingItem.url) && (
+              {attachment && !isPDF(viewingItem.url) && (
                 <button 
                   onClick={() => setIsZoomed(!isZoomed)} 
                   className={`p-3 rounded-2xl transition-all shadow-lg ${isZoomed ? 'bg-nsp-primary text-white' : 'bg-nsp-input text-white'}`}
@@ -201,19 +203,14 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   {isZoomed ? <Minimize2 size={24}/> : <Maximize2 size={24}/>}
                 </button>
               )}
-              <button 
-                onClick={() => window.open(safeBase64ToBlobUrl(viewingItem.url), '_blank')}
-                className="p-3 bg-nsp-input rounded-2xl text-white shadow-lg"
-              >
-                <Eye size={24}/>
-              </button>
+              {attachment && <a aria-label="Ouvrir le document" href={attachment} target="_blank" rel="noopener noreferrer" className="p-3 bg-nsp-input rounded-2xl text-white"><Eye size={24}/></a>}
             </div>
           </header>
 
           <div className="flex-1 overflow-hidden flex flex-col items-center justify-center bg-[#050505] p-4">
             <div className={`w-full h-full max-w-4xl bg-nsp-card rounded-[3rem] border border-white/10 shadow-2xl relative overflow-hidden transition-all duration-300 ${isZoomed ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'}`}
-                 onClick={() => !isPDF(viewingItem.url) && setIsZoomed(!isZoomed)}>
-              {isPDF(viewingItem.url) ? (
+                 onClick={() => attachment && !isPDF(viewingItem.url) && setIsZoomed(!isZoomed)}>
+              {!attachment ? <p className="p-8 text-white">{viewingItem.url?"Aperçu indisponible.":"Aucune photo ni PDF joint à cette fiche."}</p> : isPDF(viewingItem.url) ? (
                  <div className="w-full h-full bg-black relative flex flex-col items-center justify-center">
                     {isMobile ? (
                       <div className="flex flex-col items-center gap-6 p-10 text-center">
@@ -258,18 +255,12 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                 <img 
                   src={safeBase64ToBlobUrl(viewingItem.url)} 
                   className={`w-full h-full ${isZoomed ? 'object-cover' : 'object-contain'}`} 
-                  alt="Document" 
+                  alt={viewingItem.title}
                   referrerPolicy="no-referrer"
                 />
               )}
               
-              {!isZoomed && (
-                <div className="absolute top-6 right-6">
-                  <div className="bg-nsp-primary/90 text-white px-5 py-2.5 rounded-full text-[10px] font-black uppercase tracking-widest flex items-center gap-2 shadow-2xl border border-white/10 backdrop-blur-md">
-                    <ShieldCheck size={16} /> Certifié IA
-                  </div>
-                </div>
-              )}
+
             </div>
           </div>
 

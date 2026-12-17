@@ -1,4 +1,5 @@
 import { names, validDay, dayInParis, prevention } from '../services/prevention.js';
+import {cleanSpecs,specLabels,readScan} from '../services/invoiceEvidence';
 
 import React, { useState, useEffect } from 'react';
 import { Invoice, TechnicalSpecs } from '../types';
@@ -7,7 +8,7 @@ import { analyzeInvoiceImage, processFile } from '../services/geminiService';
 
 interface AddInvoiceScreenProps {
   carId: string;
-  onSave: (invoice: Invoice, detectedSpecs?: TechnicalSpecs) => Promise<void>;
+  onSave: (invoice: Invoice) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -48,28 +49,16 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
 
     try {
       const pureBase64 = base64DataUrl.split(',')[1];
-      const result = await analyzeInvoiceImage(pureBase64, mime);
-      
-      if (result) {
-        setIsSuccess(true);
-        setOperations(Object.keys(names).filter(k=>Array.isArray(result.operations)&&result.operations.includes(k)));
-        setWork(typeof result.work==='string'?result.work.slice(0,2000):'');
-        setResult(['favorable','unfavorable'].includes(result.inspectionResult)?result.inspectionResult:'unknown');
-        setNextDates(Object.fromEntries(Object.keys(names).filter(k=>validDay(result.nextDates?.[k])).map(k=>[k,result.nextDates[k]])));
-        setActiveTab(result.type === 'fuel' ? 'fuel' : 'maintenance');
-        setFormData({
-          title: result.title || '',
-          date: validDay(result.date)?result.date:'',
-          km: result.km?.toString() || '',
-          price: result.price?.toString() || '',
-          volume: result.volume?.toString() || ''
-        });
-        setDetectedSpecs(result.specs);
-        
-        if (!result.km) {
-          setHighlightKm(true);
-        }
-      }
+      const scan=readScan(await analyzeInvoiceImage(pureBase64,mime));
+      setIsSuccess(true);
+      setOperations(scan.operations);
+      setWork(scan.work);
+      setResult(scan.inspectionResult);
+      setNextDates(scan.nextDates);
+      setActiveTab(scan.type);
+      setFormData(scan.form);
+      setDetectedSpecs(scan.detectedSpecs);
+      setHighlightKm(!scan.form.km);
     } catch (error: any) {
       console.error("AI Analysis Failed:", error);
       setAnalysisError("IA : Lecture difficile. Complétez manuellement.");
@@ -81,7 +70,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || isAnalyzing || isSubmitting) return;
 
     const mime = file.type || 'image/jpeg';
     setIsAnalyzing(true);
@@ -123,9 +112,9 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
         price: parseFloat(formData.price) || 0,
         volume: activeTab === 'fuel' ? parseFloat(formData.volume) || 0 : undefined,
         imageUrl: persistentImage || undefined,
-        ...(activeTab==='maintenance'?{work,operations,inspectionResult,nextDates,detectedSpecs}:{})
+        ...(activeTab==='maintenance'?{work,operations,inspectionResult,nextDates,detectedSpecs:cleanSpecs(detectedSpecs)}:{})
       };
-      await onSave(newInvoice, detectedSpecs);
+      await onSave(newInvoice);
     } catch {
       setSaveFailed(true);
     } finally {
@@ -183,7 +172,8 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
             </div>
           </div>
 
-          {!persistentImage && (
+          {!persistentImage && !isAnalyzing && <p className="text-sm text-gray-300">La photo ou le PDF sera transmis à Google Gemini pour préremplir votre dossier. Vérifiez les informations avant d’enregistrer. Pour une assurance, utilisez la rubrique Assurance du véhicule.</p>}
+          {!persistentImage && !isAnalyzing && (
              <div className="grid grid-cols-2 gap-3 max-w-[300px] mx-auto">
                 <div className="relative bg-nsp-primary text-white py-4 rounded-2xl flex flex-col items-center gap-2 shadow-xl overflow-hidden active:scale-95 transition-all">
                    <Camera size={20} />
@@ -208,7 +198,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
                 </div>
              </div>
           )}
-          {persistentImage && (
+          {persistentImage && !isAnalyzing && (
             <button onClick={() => setPersistentImage(null)} className="block mx-auto text-white font-black text-[9px] uppercase underline decoration-nsp-primary underline-offset-4">Remplacer le scan</button>
           )}
         </div>
@@ -232,6 +222,21 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
               <label className="block">Travaux réalisés · à vérifier
                 <textarea className="mt-1 p-3 w-full rounded-xl bg-nsp-input" rows={3} value={work} onChange={e=>setWork(e.target.value)}/>
               </label>
+              <details open={!!detectedSpecs && Object.keys(detectedSpecs).length>0} className="space-y-3">
+                <summary className="font-bold cursor-pointer py-2">Pneus, fluides et pièces · vérifier ou compléter</summary>
+                <p>Seules les informations enregistrées seront reprises dans le dossier du véhicule.</p>
+                {Object.entries(specLabels).map(([field,label])=><label key={field} className="block">{label}
+                  <input className="block mt-1 p-3 w-full rounded-xl bg-nsp-input" maxLength={200}
+                    value={detectedSpecs?.[field as keyof typeof specLabels]||''}
+                    onChange={e=>setDetectedSpecs({...detectedSpecs,[field]:e.target.value})}/>
+                </label>)}
+                {(['filterRefs','mechanicalParts'] as const).map(field=><label key={field} className="block">
+                  {field==='filterRefs'?'Filtres et références':'Autres pièces montées'} · une ligne par pièce
+                  <textarea rows={3} className="block mt-1 p-3 w-full rounded-xl bg-nsp-input"
+                    value={detectedSpecs?.[field]?.join('\n')||''}
+                    onChange={e=>setDetectedSpecs({...detectedSpecs,[field]:e.target.value.split('\n')})}/>
+                </label>)}
+              </details>
               <p>Confirmez les opérations réalisées. Décochez les travaux seulement préconisés.</p>
               {Object.entries(names).map(([k,label])=><div key={k}>
                 <label className="flex items-center gap-2 py-1"><input type="checkbox" checked={operations.includes(k)} onChange={e=>setOperations(e.target.checked?[...operations,k]:operations.filter(v=>v!==k))}/>{label}</label>

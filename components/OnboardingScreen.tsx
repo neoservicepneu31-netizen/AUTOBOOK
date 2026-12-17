@@ -11,6 +11,8 @@ interface OnboardingScreenProps {
 }
 
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCancel, onNotify }) => {
+  const [saving,setSaving]=useState(false);
+  const [carId]=useState(()=>crypto.randomUUID());
   const [step, setStep] = useState(1);
   const [carName, setCarName] = useState('');
   const [vehicleType, setVehicleType] = useState<'car' | 'motorcycle'>('car');
@@ -156,7 +158,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
              />
           </div>
 
-          <button onClick={() => onSave({ id: Date.now().toString(), ownerId: '', name: carName, type: vehicleType, plate, firstRegistrationDate: firstRegDate, fuelType, initialKm: parseInt(initialKm), grayCardUrl: grayCard, photos, initialState: { tires: tiresState, brakes: brakesState, body: bodyState, interior: interiorState, engine: engineState } })} disabled={!isStep3Valid} className="w-full py-5 bg-nsp-primary text-white rounded-2xl font-black text-xs uppercase shadow-xl mt-6">ENTRER AU GARAGE</button>
+          <button onClick={async () => {if(saving)return;setSaving(true);try {await onSave({ id: carId, ownerId: '', name: carName, type: vehicleType, plate, firstRegistrationDate: firstRegDate, fuelType, initialKm: parseInt(initialKm), grayCardUrl: grayCard, photos, initialState: { tires: tiresState, brakes: brakesState, body: bodyState, interior: interiorState, engine: engineState } });} catch {onNotify('error','Garage','Enregistrement non confirmé. Vérifiez la connexion et la taille des photos avant de réessayer.');} finally {setSaving(false);}}} disabled={!isStep3Valid||saving} className="w-full py-5 bg-nsp-primary text-white rounded-2xl font-black text-xs uppercase shadow-xl mt-6">ENTRER AU GARAGE</button>
         </div>
       )}
     </div>

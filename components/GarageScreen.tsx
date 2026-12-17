@@ -2,7 +2,7 @@ import { pushPlan } from '../services/prevention.js';
 
 import React, { useState, useEffect } from 'react';
 import { Car, User, NewsArticle, Invoice, AppNotification } from '../types';
-import { Plus, Car as CarIcon, Bike, ChevronRight, LogOut, Newspaper, X, ArrowRight, FolderOpen, DownloadCloud, ShieldCheck, Zap, Bell, BellRing, ShieldAlert, RefreshCw, Trash2 } from 'lucide-react';
+import { FileText, UserRound, Shield, CalendarClock, Gauge, Plus, Car as CarIcon, Bike, ChevronRight, LogOut, Newspaper, X, ArrowRight, FolderOpen, DownloadCloud, ShieldCheck, Zap, Bell, BellRing, ShieldAlert, RefreshCw, Trash2 } from 'lucide-react';
 import { reminderCalendar, sendLocalNotification, requestNotificationPermission, checkVehicleHealthAndNotify } from '../services/notificationService';
 import { calculateMaintenanceStatus } from '../services/mechanicRules';
 import { cloud } from '../services/cloudService';
@@ -79,13 +79,15 @@ interface GarageScreenProps {
   onViewInvoices: (id: string) => void;
   onAddCar: () => void;
   onLogout: () => void;
+  pendingCount:number;
+  syncWarning?:boolean;
   onBuyCar: () => void;
   onRefresh: () => void;
   onDeleteCar: (id: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
-export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices, onSelectCar, onAddCar, onLogout, onBuyCar, onRefresh, onDeleteCar, onNotify }) => {
+export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pendingCount, user, cars, invoices, onSelectCar, onViewInvoices, onAddCar, onLogout, onBuyCar, onRefresh, onDeleteCar, onNotify }) => {
   const [selectedArticle, setSelectedArticle] = useState<NewsArticle | null>(null);
   const [showNotifyPrompt, setShowNotifyPrompt] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -230,54 +232,94 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
   },[cars,invoices,notifications]);
   const unreadCount = visibleNotices.filter(n => !n.read).length;
 
+
+  const [tab,setTab]=useState('garage');
+  const vehicles=React.useMemo(()=>cars.map(car=>{
+    const docs=invoices.filter(i=>i.carId===car.id);
+    const health=calculateMaintenanceStatus(car,docs,notifications);
+    return {car,docs,health,alerts:health.pendingTasks.length+health.upcomingDeadlines.length};
+  }),[cars,invoices,notifications]);
+  const totalAlerts=vehicles.reduce((sum,v)=>sum+v.alerts,0);
+  const notices=()=>setIsNotificationsModalOpen(true);
   return (
-    <div className="min-h-full bg-nsp-bg flex flex-col pb-20">
-      <div className="p-6 bg-nsp-card border-b border-nsp-border sticky top-0 z-20 shadow-md">
-        <div className="flex justify-between items-center mb-6">
-          <div>
-            <h1 className="text-2xl font-bold text-white uppercase tracking-tighter">Mon <span className="text-nsp-primary">Garage</span></h1>
-            <p className="text-nsp-sub text-[10px] font-black uppercase tracking-widest">{user.name}</p>
+    <div className="ab-client pb-16">
+      <header className="ab-head">
+        <span className="ab-logo"><Shield size={39} strokeWidth={1.6}/><CarIcon size={20}/></span>
+        <div className="min-w-0 flex-1"><h1>Mon garage</h1><p className="truncate">{user.name || 'AutoBook'}</p></div>
+        <button className="ab-outline" onClick={onLogout}>Déconnexion</button>
+      </header>
+      <main className="ab-body">
+        <nav className="ab-tabs" aria-label="Mon espace">
+          <button aria-pressed={tab==='garage'} onClick={()=>setTab('garage')}><CarIcon/>Garage</button>
+          <button aria-pressed={tab==='reminders'} onClick={()=>setTab('reminders')}><BellRing/>Rappels{syncWarning?' !':''}</button>
+          <button aria-pressed={tab==='account'} onClick={()=>setTab('account')}><UserRound/>Compte</button>
+          <button onClick={onAddCar}><Plus/>Ajouter un véhicule</button>
+          <button onClick={onBuyCar}><DownloadCloud/>Recevoir {pendingCount>0 && '('+pendingCount+')'}</button>
+        </nav>
+        {syncWarning && <button className="mt-3 text-sm text-amber-300" onClick={()=>setTab('reminders')}>Rappels à vérifier sur cet appareil →</button>}
+        {tab==='garage' && <>
+          <div className="ab-section"><h2>Vue d’ensemble</h2><button className="ab-small" onClick={onRefresh}><RefreshCw size={14}/>Actualiser</button></div>
+          <div className="ab-stats">
+            <div><CarIcon/><span>Véhicules<b>{vehicles.length}</b></span></div>
+            <div><FileText/><span>Factures<b>{vehicles.reduce((sum,v)=>sum+v.docs.length,0)}</b></span></div>
+            <button onClick={()=>setTab('reminders')}><CalendarClock/><span>Rappels<b>{totalAlerts}</b></span></button>
+            <button onClick={notices}><Bell/><span>Non lus<b>{unreadCount}</b></span></button>
           </div>
-          <div className="flex items-center gap-2">
-            {user.role === 'admin' && (
-              <button 
-                onClick={() => onSelectCar('admin_dashboard')} 
-                className="p-3 bg-nsp-primary/20 rounded-2xl text-nsp-primary hover:bg-nsp-primary hover:text-white border border-nsp-primary/30 transition-all font-black text-[10px] uppercase px-4"
-                title="Administration"
-              >
-                Admin
+          <div className="ab-section"><h2>Mes véhicules</h2><button className="ab-link" onClick={notices}><Bell size={15}/> Notifications</button></div>
+          {!vehicles.length && <div className="ab-empty"><CarIcon size={40}/><strong>Votre garage est vide</strong><p>Ajoutez votre premier véhicule ou acceptez une invitation de cession.</p><button className="ab-small" onClick={onAddCar}>Ajouter un véhicule</button></div>}
+          {vehicles.map(({car,docs,health,alerts})=>
+            <article key={car.id} className="ab-car">
+              <button className="ab-car-main" onClick={()=>onSelectCar(car.id)}>
+                <span className="ab-thumb">{(car.photos?.front || car.photos?.left || car.photos?.right || car.photos?.back) ? <img src={car.photos.front || car.photos.left || car.photos.right || car.photos.back || undefined} alt="" referrerPolicy="no-referrer"/> : car.type==='motorcycle'?<Bike size={35}/>:<CarIcon size={35}/>}</span>
+                <span className="min-w-0"><strong>{car.name}</strong><span className="ab-plate">{car.plate}</span>
+                  <span className="ab-mile"><Gauge size={14}/>{health.currentKm.toLocaleString('fr-FR')} km {car.fuelType && ' · '+car.fuelType}</span></span>
+                <ChevronRight className="text-gray-300" size={18}/>
               </button>
-            )}
-            <button onClick={onRefresh} className="p-3 bg-nsp-input rounded-2xl text-nsp-success hover:text-white border border-white/5 transition-colors" title="Synchroniser">
-              <RefreshCw size={20} />
-            </button>
-            <button 
-              onClick={() => setIsNotificationsModalOpen(true)} 
-              className="p-3 bg-nsp-input rounded-2xl text-nsp-primary hover:text-white border border-white/5 transition-colors relative" 
-              title="Notifications"
-            >
-              <Bell size={20} />
-              {unreadCount > 0 && (
-                <span className="absolute top-2 right-2 w-2.5 h-2.5 bg-nsp-primary rounded-full border-2 border-nsp-card"></span>
-              )}
-            </button>
-            <button onClick={onLogout} className="p-3 bg-nsp-input rounded-2xl text-nsp-sub hover:text-white border border-white/5 transition-colors">
-              <LogOut size={20} />
-            </button>
-          </div>
+              <div className="ab-tools">
+                <button onClick={()=>onViewInvoices(car.id)}><FolderOpen size={16}/>Factures ({docs.length})</button>
+                <button onClick={()=>onSelectCar(car.id)} className={alerts?'text-amber-300':'text-gray-300'}><Bell size={15}/>{alerts} rappel{alerts>1?'s':''}</button>
+                <button aria-label={'Supprimer '+car.name} onClick={()=>onDeleteCar(car.id)}><Trash2 size={16}/></button>
+              </div>
+            </article>)}
+          <details className="ab-news"><summary>Le journal AutoBook</summary>
+        {/* News Feed */}
+        <div className="space-y-6">
+           <div className="flex gap-5 overflow-x-auto no-scrollbar pb-6 -mx-2 px-2 scroll-smooth">
+              {NEWS_DATA.map(article => (
+                <div 
+                  key={article.id} 
+                  onClick={() => setSelectedArticle(article)}
+                  className="flex-none w-[90%] bg-nsp-card rounded-2xl border border-nsp-border overflow-hidden shadow-2xl active:scale-[0.98] transition-all relative group"
+                >
+                  <div className="h-36 w-full relative overflow-hidden">
+                    <img loading="lazy" src={article.imageUrl} className="w-full h-full object-cover opacity-60 group-hover:scale-110 transition-transform duration-700" alt={article.title} referrerPolicy="no-referrer" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-nsp-card via-transparent to-transparent"></div>
+                    <div className="absolute top-4 left-4 bg-nsp-primary text-white text-[8px] font-black px-2.5 py-1 rounded-full uppercase tracking-widest shadow-lg">
+                       {article.category}
+                    </div>
+                  </div>
+                  <div className="p-6">
+                    <h3 className="text-white font-black text-sm leading-tight mb-3 line-clamp-2 uppercase tracking-tight">{article.title}</h3>
+                    <p className="text-gray-300 text-[10px] leading-relaxed line-clamp-2 font-medium">{article.summary}</p>
+                    <div className="mt-5 flex items-center justify-between border-t border-white/5 pt-4">
+                       <span className="text-[8px] text-gray-600 font-black uppercase tracking-widest">{article.date}</span>
+                       <span className="text-[9px] text-nsp-primary font-black uppercase flex items-center gap-1 group-hover:translate-x-1 transition-transform">Consulter <ArrowRight size={12}/></span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+           </div>
         </div>
 
-        <div className="flex gap-3">
-           <button onClick={onAddCar} className="flex-1 bg-nsp-primary text-white py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-[0_10px_20px_rgba(230,57,70,0.3)] flex items-center justify-center gap-2 active:scale-95 transition-all">
-             <Plus size={18} strokeWidth={3}/> Nouveau véhicule
-           </button>
-           <button onClick={onBuyCar} className="flex-none aspect-square bg-white/5 border border-white/10 text-white p-4 rounded-2xl flex items-center justify-center active:scale-95 transition-all">
-             <DownloadCloud size={20}/>
-           </button>
-        </div>
-      </div>
 
-      <div className="flex-1 p-6 space-y-10 overflow-y-auto">
+          </details>
+        </>}
+        {tab==='reminders' && <div className="space-y-4">
+          <div className="ab-section"><h2>Mes rappels</h2><button className="ab-small" onClick={notices}><Bell size={15}/> Non lus ({unreadCount})</button></div>
+          {vehicles.map(({car,alerts})=><div key={car.id} className="ab-row">
+            <button onClick={()=>onSelectCar(car.id)}><strong>{car.name}</strong><span>{alerts} rappel{alerts>1?'s':''} · Ouvrir le suivi</span></button>
+            {visibleNotices.some(n=>n.carId===car.id&&!n.read)&&<button className="ab-link" onClick={()=>cloud.markAllCarNotificationsAsRead(car.id,user.id)}>Marquer comme lu</button>}
+          </div>)}
         <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
           <h4 className="font-bold">Rappels d’entretien</h4>
           <p className="text-sm">Pression un mois après montage puis tous les 15 jours. Huile, liquide de frein et refroidissement chaque mois.</p>
@@ -287,6 +329,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
             <p className="text-sm" role="status">{pushState==='loading'?'Vérification de cet appareil…':pushState==='on'?
               (scheduled?'Rappels activés, même application fermée.':'Abonnement de test · envoi automatique inactif.'):
               pushState==='offline'?'État de l’abonnement indisponible.':'Rappels à distance désactivés sur cet appareil.'}</p>
+            {syncWarning && <p className="text-sm text-amber-300" role="status">Synchronisation des rappels à distance non confirmée. Vérifiez les dates dans votre garage et actualisez pour réessayer.</p>}
             <p className="text-xs text-gray-300">En activant, vous acceptez un test immédiat et le stockage privé de votre abonnement, des types de contrôle et des dates. Les factures restent dans le dossier. La déconnexion retire cet appareil.</p>
             <button disabled={pushBusy || pushState==='loading'} onClick={()=>managePush()} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold disabled:opacity-50">
               {pushBusy?'En cours…':pushState==='on'?'Tester l’envoi du serveur':'Activer les rappels sur cet appareil'}
@@ -300,129 +343,23 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
         </section>
 
 
-        {/* News Feed */}
-        <div className="space-y-6">
-           <div className="flex items-center justify-between px-2">
-             <h2 className="text-[10px] text-gray-500 font-black uppercase tracking-[0.2em] flex items-center gap-2">
-               <Zap size={14} className="text-nsp-primary" /> Le Journal AutoBook
-             </h2>
-             <span className="bg-nsp-primary/20 text-nsp-primary text-[8px] font-black px-2 py-0.5 rounded-full uppercase">Nouveau</span>
-           </div>
-           
-           <div className="flex gap-5 overflow-x-auto no-scrollbar pb-6 -mx-2 px-2 scroll-smooth">
-              {NEWS_DATA.map(article => (
-                <div 
-                  key={article.id} 
-                  onClick={() => setSelectedArticle(article)}
-                  className="flex-none w-[300px] bg-nsp-card rounded-[3rem] border border-nsp-border overflow-hidden shadow-2xl active:scale-[0.98] transition-all relative group"
-                >
-                  <div className="h-36 w-full relative overflow-hidden">
-                    <img src={article.imageUrl} className="w-full h-full object-cover opacity-60 group-hover:scale-110 transition-transform duration-700" alt={article.title} referrerPolicy="no-referrer" />
-                    <div className="absolute inset-0 bg-gradient-to-t from-nsp-card via-transparent to-transparent"></div>
-                    <div className="absolute top-4 left-4 bg-nsp-primary text-white text-[8px] font-black px-2.5 py-1 rounded-full uppercase tracking-widest shadow-lg">
-                       {article.category}
-                    </div>
-                  </div>
-                  <div className="p-6">
-                    <h3 className="text-white font-black text-sm leading-tight mb-3 line-clamp-2 uppercase tracking-tight">{article.title}</h3>
-                    <p className="text-gray-500 text-[10px] leading-relaxed line-clamp-2 font-medium">{article.summary}</p>
-                    <div className="mt-5 flex items-center justify-between border-t border-white/5 pt-4">
-                       <span className="text-[8px] text-gray-600 font-black uppercase tracking-widest">{article.date}</span>
-                       <span className="text-[9px] text-nsp-primary font-black uppercase flex items-center gap-1 group-hover:translate-x-1 transition-transform">Consulter <ArrowRight size={12}/></span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-           </div>
-        </div>
 
-        {/* Car Section */}
-        <div className="space-y-5">
-          <div className="flex items-center justify-between px-2">
-            <h2 className="text-[10px] text-gray-500 font-black uppercase tracking-[0.2em]">Mes Véhicules</h2>
-            <p className="text-[10px] text-gray-700 font-black uppercase">{cars.length} Véhicules</p>
-          </div>
-          {cars.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-20 text-center space-y-6 bg-nsp-card/30 rounded-[3rem] border-2 border-dashed border-nsp-border">
-              <div className="w-20 h-20 bg-nsp-input rounded-[2rem] flex items-center justify-center text-gray-700">
-                <CarIcon size={40} />
-              </div>
-              <p className="text-gray-500 font-black uppercase text-[10px] tracking-widest">Votre garage est vide</p>
-              <button onClick={onAddCar} className="text-nsp-primary font-black text-xs uppercase underline underline-offset-4">Ajouter maintenant</button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-8">
-              {cars.map((car) => {
-                const carInvoices = invoices.filter(i => i.carId === car.id);
-                const health = calculateMaintenanceStatus(car, carInvoices, notifications);
-                const alertCount = health.pendingTasks.length + health.upcomingDeadlines.length;
+        </div>}
+        {tab==='account' && <div className="space-y-4">
+          <div className="ab-section"><h2>Mon compte</h2></div>
+          <div className="ab-row"><div className="break-all"><strong>{user.name}</strong><span>{user.email}</span></div></div>
+          <button className="ab-small" onClick={notices}><Bell size={16}/>Mes notifications ({unreadCount})</button>
+        <details className="rounded-2xl bg-nsp-card p-4 text-sm text-white">
+          <summary className="cursor-pointer font-bold">Besoin d’aide pour accéder au compte ?</summary>
+          <p className="my-3 text-gray-300">Signalez au gérant que vous avez besoin d’un lien de réinitialisation. Ne communiquez jamais votre mot de passe.</p>
+          <button className="rounded-xl bg-red-600 px-4 py-3 font-bold" onClick={async ()=>{
+            try { await cloud.setSupport(user.id,true); onNotify('success','Demande enregistrée','Votre demande figure dans la console du gérant.'); }
+            catch { onNotify('error','Demande non confirmée','Vérifiez votre connexion puis réessayez.'); }
+          }}>Demander de l’aide au gérant</button>
+        </details>
 
-                return (
-                  <div key={car.id} className="bg-nsp-card rounded-[3rem] border border-nsp-border overflow-hidden shadow-2xl relative group active:scale-[0.98] transition-all" onClick={() => onSelectCar(car.id)}>
-                    <div className="h-52 w-full bg-nsp-input relative">
-                      {car.photos.front ? (
-                        <img src={car.photos.front} alt={car.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-gray-900">
-                          {car.type === 'motorcycle' ? <Bike size={48} className="text-gray-800"/> : <CarIcon size={48} className="text-gray-800"/>}
-                        </div>
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-nsp-card via-transparent to-transparent"></div>
-                      <div className="absolute top-5 left-5 bg-[#003399] text-white px-4 py-2 rounded-xl text-xs font-black tracking-widest shadow-2xl border border-white/10">
-                        {car.plate}
-                      </div>
-                      
-                      {/* BADGE DE NOTIFICATION GARAGE */}
-                      {alertCount > 0 && (
-                        <button 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            cloud.markAllCarNotificationsAsRead(car.id, user.id);
-                          }}
-                          className="absolute top-5 right-5 z-20 bg-red-600 text-white w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-black border-2 border-nsp-card shadow-lg animate-pulse active:scale-90 transition-transform"
-                        >
-                          {alertCount}
-                        </button>
-                      )}
-
-                      <div className={`absolute top-5 ${alertCount > 0 ? 'right-14' : 'right-5'} bg-nsp-success text-white px-3.5 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest flex items-center gap-1.5 shadow-2xl backdrop-blur-md`}>
-                         <ShieldCheck size={12} /> Certifié IA
-                      </div>
-                    </div>
-
-                    <div className="p-7 pt-2 flex items-center justify-between">
-                      <div className="flex-1" onClick={() => onSelectCar(car.id)}>
-                        <h3 className="text-2xl font-black text-white uppercase tracking-tighter">{car.name}</h3>
-                        <div className="flex items-center gap-3 mt-1.5">
-                          <span className="text-[10px] text-nsp-primary font-black uppercase tracking-widest">{car.fuelType}</span>
-                          <span className="w-1.5 h-1.5 rounded-full bg-gray-800"></span>
-                          <span className="text-[10px] text-gray-500 font-black uppercase tracking-widest">{car.initialKm.toLocaleString()} KM</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <button 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteCar(car.id);
-                          }}
-                          className="w-12 h-12 bg-red-600/10 text-red-500 rounded-[1.2rem] flex items-center justify-center hover:bg-red-600 hover:text-white transition-all border border-red-500/20"
-                          title="Supprimer le véhicule"
-                        >
-                          <Trash2 size={20} />
-                        </button>
-                        <div className="w-14 h-14 bg-nsp-primary rounded-[1.5rem] flex items-center justify-center text-white shadow-xl group-hover:scale-110 transition-transform" onClick={() => onSelectCar(car.id)}>
-                          <ChevronRight size={28} />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
+        </div>}
+      </main>
       {/* Article Modal */}
       <GarageNotificationsModal 
         isOpen={isNotificationsModalOpen}
@@ -454,7 +391,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ user, cars, invoices
                  <div className="h-px bg-white/5 w-full"></div>
                  <p className="text-gray-400 leading-relaxed font-medium">{selectedArticle.content}</p>
                  <div className="bg-nsp-input p-6 rounded-[2rem] border border-white/5 mt-10">
-                   <p className="text-gray-400 leading-relaxed italic text-sm">Information certifiée pour les membres AUTOBOOK. Restez informés des changements de réglementation pour éviter les amendes et optimiser la revente de votre véhicule.</p>
+                   <p className="text-gray-400 leading-relaxed italic text-sm">Article du journal AutoBook. Vérifiez les informations à jour avant toute démarche.</p>
                  </div>
               </div>
            </div>
