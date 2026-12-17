@@ -10,9 +10,32 @@ export function releaseDocuments(){
 
 export class PhotoError extends Error {}
 
+// Read the JPEG frame header without buffering the whole camera file.
+async function jpegResize(blob: Blob): Promise<ImageBitmapOptions> {
+  if (blob.type !== 'image/jpeg') return {};
+  const data = new DataView(await blob.slice(0, 256 * 1024).arrayBuffer());
+  for (let p = 2; p + 9 < data.byteLength && data.getUint8(p) === 255;) {
+    const marker = data.getUint8(p+1);
+    if (marker === 255) { p++; continue; }
+    if (marker === 218 || marker === 217) break;
+    const len = data.getUint16(p+2);
+    if (len < 2) break;
+    if ([192,193,194].includes(marker)) {
+      const h = data.getUint16(p+5), w = data.getUint16(p+7);
+      if (w && h && Math.max(w,h)>1600) {
+        // Specify only one dimension so that EXIF rotation never stretches the image.
+        return { resizeWidth: Math.min(1600, Math.min(w,h)), resizeQuality: 'high' };
+      }
+      break;
+    }
+    p += 2 + len;
+  }
+  return {};
+}
+
 async function decodePhoto(blob: Blob, heic: boolean): Promise<HTMLImageElement | ImageBitmap> {
   if (typeof createImageBitmap === 'function') {
-    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image', ...await jpegResize(blob) }); }
     catch { /* Some mobile browsers only decode via an image element. */ }
   }
   const url = URL.createObjectURL(blob);
@@ -31,7 +54,7 @@ async function decodePhoto(blob: Blob, heic: boolean): Promise<HTMLImageElement 
 
 export const processFile = async (file: File, kind: 'document'|'vehicle'|'registration' = 'document'): Promise<string> => {
   if (!file.size) throw new PhotoError('Photo vide. Téléchargez-la sur le téléphone puis réessayez.');
-  if (file.size > 40000000) throw new PhotoError('Fichier de plus de 40 Mo. Choisissez une copie plus légère.');
+  if (file.size > 80000000) throw new PhotoError('Fichier de plus de 80 Mo. Utilisez « Prendre une photo » dans AutoBook.');
   try {
     // Identify camera files by bytes, even when the gallery sends a missing or inaccurate MIME type.
     const bytes = new Uint8Array(await file.slice(0, 40).arrayBuffer());
@@ -60,7 +83,7 @@ export const processFile = async (file: File, kind: 'document'|'vehicle'|'regist
       const h = 'naturalHeight' in img ? img.naturalHeight : img.height;
       if (!w || !h) throw new PhotoError('Dimensions de photo invalides.');
       // The five vehicle views and registration share one Firestore record.
-      const limit = kind === 'vehicle' ? 125000 : kind === 'registration' ? 300000 : 950000;
+      const limit = kind === 'vehicle' ? 85000 : kind === 'registration' ? 215000 : 850000;
       let scale = Math.min(1, 1200 / Math.max(w,h));
       for (let i=0; i<7; i++) {
         canvas.width = Math.max(1, Math.round(w*scale));
