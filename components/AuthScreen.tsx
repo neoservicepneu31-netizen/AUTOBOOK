@@ -74,9 +74,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
     try {
       setShowPassword(false);
       await cloud.prepareSession(rememberMe, isAdminMode);
-      const loggedInUser = await cloud.loginWithGoogle();
-      if(isAdminMode || !loggedInUser)return;
-      onLogin({ ...loggedInUser, rememberMe: rememberMe && !isAdminMode });
+      // Firebase restores the selected persistence across the same-tab Google return.
+      localStorage.removeItem('AUTOBOOK_LAST_KNOWN_EMAIL');
+      if(rememberMe && !isAdminMode)localStorage.setItem('AUTOBOOK_REMEMBER_ME','true');
+      else localStorage.removeItem('AUTOBOOK_REMEMBER_ME');
+      await cloud.loginWithGoogle();
     } catch (e: any) {
       const message = e.code==='auth/popup-blocked' ? 'Autorisez la fenêtre Google pour vous connecter.' : 'Connexion Google non confirmée. Réessayez.';
       setError(message);
