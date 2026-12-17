@@ -1,3 +1,4 @@
+import { vehiclePreview, PhotoError } from '../services/geminiService';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -7,21 +8,22 @@ type Props = {
   disabled?: boolean;
   direct?: boolean;
   label?: string;
+  vehicle?: {uid:string;car:string;angle:string};
 };
 
 // Keep the full camera sensor image out of memory. Only the chosen frame is encoded.
-export function PhotoPicker({ onFile, pdf, disabled, direct, label = 'Ajouter une photo' }: Props) {
+export function PhotoPicker({ onFile, pdf, disabled, direct, vehicle, label = 'Ajouter une photo' }: Props) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" aria-label={label} disabled={disabled}
       className="absolute inset-0 w-full h-full cursor-pointer z-50"
       onClick={e => { e.stopPropagation(); setOpen(true); }} />
-    {open && createPortal(<Capture onFile={onFile} pdf={pdf} direct={direct}
+    {open && createPortal(<Capture vehicle={vehicle} onFile={onFile} pdf={pdf} direct={direct}
       dismiss={() => setOpen(false)} />, document.body)}
   </>;
 }
 
-function Capture({ onFile, pdf, direct, dismiss }: Props & { dismiss: () => void }) {
+function Capture({ onFile, pdf, direct, vehicle, dismiss }: Props & { dismiss: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const track = useRef<MediaStream | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -35,10 +37,16 @@ function Capture({ onFile, pdf, direct, dismiss }: Props & { dismiss: () => void
     track.current = null;
     if (video.current) video.current.srcObject = null;
   };
-  const close = () => { stop(); dismiss(); };
+  const [issue,setIssue]=useState('');
+  const [gallery,setGallery]=useState(false);
+  const remember=()=>{
+    if(vehicle)try{sessionStorage.setItem('ab-photo-return',JSON.stringify({...vehicle,time:Date.now()}));}catch{}
+  };
+  const clear=()=>{try{sessionStorage.removeItem('ab-photo-return');}catch{}};
+  const close = () => { stop(); clear(); dismiss(); };
   const start = async () => {
     stop();
-    setPreview(null);
+    setPreview(null);setIssue('');setGallery(false);
     setPhase('opening');
     const id = generation.current;
     try {
@@ -92,9 +100,23 @@ function Capture({ onFile, pdf, direct, dismiss }: Props & { dismiss: () => void
       }, 'image/jpeg', 0.9);
     } catch { stop(); setPhase('fallback'); }
   };
-  const select = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) { close(); onFile(file); }
+  const select = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file=e.currentTarget.files?.[0];
+    if (!file) { clear(); return; }
+    if (!vehicle) { close(); onFile(file); return; }
+    const id=++generation.current;
+    setIssue('');
+    setPhase('encoding');
+    try {
+      const copy=await vehiclePreview(file);
+      if (id!==generation.current) return;
+      setGallery(true);
+      setPreview(copy);
+    } catch (error) {
+      if (id===generation.current) setIssue(error instanceof PhotoError?error.message:'Lecture impossible. Essayez « Fichiers » ou la caméra.');
+    } finally {
+      if (id===generation.current) { clear(); setPhase('choose'); }
+    }
   };
   const primary = 'block w-full text-center rounded-xl bg-nsp-primary p-4 font-bold cursor-pointer';
   const secondary = 'block w-full text-center rounded-xl bg-white/10 p-4 font-bold cursor-pointer';
@@ -104,8 +126,8 @@ function Capture({ onFile, pdf, direct, dismiss }: Props & { dismiss: () => void
       <video ref={video} muted playsInline autoPlay className={phase==='live'||phase==='opening' ? 'w-full max-h-[52dvh] object-contain rounded-xl' : 'hidden'} />
       {preview ? <>
         {url && <img src={url} alt="Aperçu de la photo" className="w-full max-h-[50dvh] object-contain rounded-xl" />}
-        <button className={primary} onClick={() => { close(); onFile(new File([preview], 'photo.jpg', {type:'image/jpeg'})); }}>Utiliser cette photo</button>
-        <button className={secondary} onClick={start}>Reprendre</button>
+        <button className={primary} onClick={() => { close(); onFile(preview instanceof File?preview:new File([preview], 'photo.jpg', {type:'image/jpeg'})); }}>Utiliser cette photo</button>
+        {gallery ? <button className={secondary} onClick={()=>{setPreview(null);setGallery(false);}}>Choisir une autre photo</button> : <button className={secondary} onClick={start}>Reprendre</button>}
       </> : phase==='live' ? <button className={primary} onClick={shoot}>Prendre la photo</button>
         : phase==='opening' || phase==='encoding' ? <p role="status">{phase==='opening' ? 'Ouverture de l’appareil photo…' : 'Préparation de la photo…'}</p>
         : <>
@@ -113,7 +135,9 @@ function Capture({ onFile, pdf, direct, dismiss }: Props & { dismiss: () => void
             <p>Caméra intégrée indisponible. Utilisez l’appareil du téléphone ou la galerie.</p>
             <label className={primary}>Appareil du téléphone<input hidden type="file" accept="image/*" capture="environment" onChange={select}/></label>
           </> : <button className={primary} onClick={start}>Prendre une photo</button>}
-          <label className={secondary}>{pdf ? 'Galerie ou PDF' : 'Choisir dans la galerie'}<input hidden type="file" accept={pdf?'image/*,application/pdf':'image/*'} onChange={select}/></label>
+          {issue && <p role="alert" className="text-sm text-red-300">{issue}</p>}
+          <label className={'relative overflow-hidden '+secondary}>{pdf ? 'Galerie ou PDF' : 'Choisir dans la galerie'}<input onClick={remember} onCancel={clear} aria-label="Choisir dans la galerie" className="absolute inset-0 w-full h-full opacity-0" type="file" accept={pdf?'image/*,application/pdf':'image/*'} onChange={select}/></label>
+          {vehicle && <label className={'relative overflow-hidden '+secondary}>Fichiers du téléphone<input aria-label="Fichiers du téléphone" type="file" onClick={remember} onCancel={clear} onChange={select} className="absolute inset-0 w-full h-full opacity-0"/></label>}
         </>}
       <button className="w-full p-3 text-gray-300" onClick={close}>Annuler</button>
     </div>

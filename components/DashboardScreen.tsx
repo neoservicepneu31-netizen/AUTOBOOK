@@ -15,6 +15,7 @@ import { calculateMaintenanceStatus } from '../services/mechanicRules';
 import { cloud } from '../services/cloudService';
 
 interface DashboardScreenProps {
+  resumePhoto?:string;
   user: User;
   car: Car;
   invoices: Invoice[];
@@ -33,10 +34,10 @@ interface DashboardScreenProps {
 }
 
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
-  user, car, invoices, notifications, onBackToGarage, onAddInvoice, onAssistance, onDeleteInvoice, onSellCar, onUpdateCar, onDeleteCar, onNotify
+  resumePhoto, user, car, invoices, notifications, onBackToGarage, onAddInvoice, onAssistance, onDeleteInvoice, onSellCar, onUpdateCar, onDeleteCar, onNotify
 }) => {
   const [showLibrary, setShowLibrary] = useState(false);
-  const [activeReport, setActiveReport] = useState<'health' | 'tires' | 'fluids' | 'ct' | 'insurance' | 'parts' | 'photos' | null>(null);
+  const [activeReport, setActiveReport] = useState<'health' | 'tires' | 'fluids' | 'ct' | 'insurance' | 'parts' | 'photos' | null>(resumePhoto?'photos':null);
   const [viewingInvoice, setViewingInvoice] = useState<Invoice | null>(null);
   const [viewingDoc, setViewingDoc] = useState<{title: string, url: string} | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -481,6 +482,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                               </div>
                             )}
                             
+                            {resumePhoto===angle && <span className="absolute top-2 left-2 bg-black/80 p-2 text-xs text-white">Réessayer via Fichiers</span>}
                             {isUpdatingPhoto === angle ? (
                               <div className="absolute inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-20">
                                 <Loader2 className="animate-spin text-nsp-primary" size={24} />
@@ -491,7 +493,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                                 className="absolute bottom-3 right-3 p-2 bg-nsp-primary rounded-xl text-white shadow-lg cursor-pointer active:scale-90 transition-transform z-10"
                               >
                                 <Plus size={16} />
-                                <PhotoPicker disabled={!!isUpdatingPhoto} onFile={file => handlePhotoUpdate(file, angle)} />
+                                <PhotoPicker vehicle={{uid:user.id,car:car.id,angle}} disabled={!!isUpdatingPhoto} onFile={file => handlePhotoUpdate(file, angle)} />
                               </div>
                             )}
                           </div>
@@ -505,7 +507,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                        </p>
                        <div className="relative p-4 bg-nsp-input border border-white/10 rounded-2xl text-white cursor-pointer active:scale-95 transition-all">
                           <Camera size={20} />
-                          <PhotoPicker disabled={!!isUpdatingPhoto} onFile={file => handlePhotoUpdate(file, 'damage')} />
+                          <PhotoPicker vehicle={{uid:user.id,car:car.id,angle:'damage'}} disabled={!!isUpdatingPhoto} onFile={file => handlePhotoUpdate(file, 'damage')} />
                        </div>
                     </div>
 

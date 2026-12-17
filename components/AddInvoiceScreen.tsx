@@ -1,6 +1,6 @@
 import { PhotoPicker } from './PhotoPicker';
 import { names, validDay, dayInParis, prevention } from '../services/prevention.js';
-import {cleanSpecs,specLabels,readScan} from '../services/invoiceEvidence';
+import {cleanSpecs,specLabels,readScan,vehicleMatch} from '../services/invoiceEvidence';
 
 import React, { useState, useEffect } from 'react';
 import { Invoice, TechnicalSpecs } from '../types';
@@ -9,11 +9,18 @@ import { analyzeInvoiceImage, processFile, PhotoError } from '../services/gemini
 
 interface AddInvoiceScreenProps {
   carId: string;
+  cars: {id:string;name:string;plate:string}[];
   onSave: (invoice: Invoice) => Promise<void>;
   onCancel: () => void;
 }
 
-export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSave, onCancel }) => {
+export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initialCarId,cars, onSave, onCancel }) => {
+  const [carId,setCarId]=useState(initialCarId);
+  const [plate,setPlate]=useState('');
+  const [confirmed,setConfirmed]=useState(false);
+  const car=cars.find(c=>c.id===carId);
+  const match=vehicleMatch(plate,car?.plate);
+  const vehicleReady=!!car && (match==='match' || confirmed);
   const [activeTab, setActiveTab] = useState<'maintenance' | 'fuel'>('maintenance');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
@@ -42,6 +49,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
 
   const performAnalysis = async (base64DataUrl: string, mime: string) => {
     setIsAnalyzing(true);
+    setPlate('');setConfirmed(false);
     setIsSuccess(false);
     setOperations([]); setWork(''); setNextDates({}); setResult('unknown'); setDetectedSpecs(undefined);
     setFormData({title:'',date:'',km:'',price:'',volume:''});
@@ -51,6 +59,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
     try {
       const pureBase64 = base64DataUrl.split(',')[1];
       const scan=readScan(await analyzeInvoiceImage(pureBase64,mime));
+      setPlate(scan.plate);
       setIsSuccess(true);
       setOperations(scan.operations);
       setWork(scan.work);
@@ -97,7 +106,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
   const invalidDate=!validDay(formData.date)||formData.date>dayInParis()||
     (activeTab==='maintenance'&&operations.some(k=>k!=='tires'&&nextDates[k]&&nextDates[k]<=formData.date));
   const handleSubmit = async () => {
-    if (invalidDate || submitting.current || isAnalyzing || !persistentImage) return;
+    if (!vehicleReady || invalidDate || submitting.current || isAnalyzing || !persistentImage) return;
     if (!carId || !formData.km) {
       setHighlightKm(true);
       return;
@@ -138,6 +147,13 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
       </div>
 
       <div inert={isSubmitting} className="flex-1 overflow-y-auto p-4 space-y-6 pb-56">
+        <div className="rounded-2xl bg-nsp-card p-4 text-sm text-white space-y-2">
+          <label htmlFor="invoice-car" className="block font-bold">Véhicule de la facture</label>
+          <select id="invoice-car" value={carId} disabled={isAnalyzing || isSubmitting || !!draftId.current}
+            className="block w-full bg-nsp-input rounded-xl p-3" onChange={e=>{setCarId(e.target.value);setConfirmed(false);}}>
+            {cars.map(c=><option key={c.id} value={c.id}>{c.name} · {c.plate}</option>)}
+          </select>
+        </div>
         <div className="flex bg-nsp-input p-1 rounded-2xl">
           <button onClick={() => setActiveTab('maintenance')} className={`flex-1 py-4 rounded-xl flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-widest transition-all ${activeTab === 'maintenance' ? 'bg-nsp-primary text-white' : 'text-gray-500'}`}><Wrench size={16} /> Maintenance</button>
           <button onClick={() => setActiveTab('fuel')} className={`flex-1 py-4 rounded-xl flex items-center justify-center gap-2 font-black text-[10px] uppercase tracking-widest transition-all ${activeTab === 'fuel' ? 'bg-nsp-primary text-white' : 'text-gray-500'}`}><Fuel size={16} /> Carburant</button>
@@ -196,6 +212,12 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
           )}
         </div>
 
+        {persistentImage && !isAnalyzing && car && <div role="status" className="rounded-2xl border border-white/10 p-4 text-sm space-y-3">
+          {match==='match' ? <p className="text-green-400">Plaque reconnue · {car.name} · {car.plate}</p> : <>
+            <p className="text-amber-300">{match==='different' ? 'Plaque lue '+plate+' différente de '+car.plate+'. Vérifiez la facture ou changez de véhicule en haut.' : 'Plaque non vérifiée. Vérifiez le véhicule avant de classer cette facture.'}</p>
+            <label className="flex items-center gap-3 text-white"><input className="w-5 h-5 shrink-0" type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>Je confirme que cette facture concerne {car.name} · {car.plate}</label>
+          </>}
+        </div>}
         {analysisError && (
           <div className="p-4 bg-red-900/20 border border-red-500/30 rounded-2xl text-red-500 text-[10px] font-black uppercase flex items-center gap-3 animate-shake max-w-[300px] mx-auto">
             <AlertTriangle size={16} /> {analysisError}
@@ -252,7 +274,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
                     type="number" 
                     inputMode="numeric"
                     className={`w-full bg-nsp-input border rounded-xl pl-12 pr-4 py-3.5 text-white font-black text-sm outline-none transition-all ${highlightKm ? 'border-nsp-primary bg-red-900/10' : 'border-white/5 focus:border-nsp-primary'}`} 
-                    value={formData.km} 
+                    value={formData.km}
                     onChange={e => {setFormData({...formData, km: e.target.value}); if(e.target.value) setHighlightKm(false);}} 
                     placeholder="Entrez le KM actuel"
                    />
@@ -295,7 +317,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
         )}
         <button 
           onClick={handleSubmit} 
-          disabled={invalidDate || isAnalyzing || isSubmitting || !persistentImage || !formData.km} 
+          disabled={!vehicleReady || invalidDate || isAnalyzing || isSubmitting || !persistentImage || !formData.km}
           className="w-full bg-nsp-primary text-white font-black py-5 rounded-[2rem] text-[11px] uppercase tracking-[0.2em] shadow-xl disabled:opacity-50 active:scale-95 transition-all flex items-center justify-center gap-2"
         >
           {isAnalyzing ? (
@@ -308,6 +330,8 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
               <Loader2 className="animate-spin" size={18} />
               Archivage...
             </>
+          ) : persistentImage && !vehicleReady ? (
+            'Confirmer le véhicule'
           ) : !formData.km ? (
             'Kilométrage Requis'
           ) : (

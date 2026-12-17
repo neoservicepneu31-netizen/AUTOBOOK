@@ -25,6 +25,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setShowPassword(false);
     setError(null);
     setIsLoading(true);
 
@@ -43,7 +44,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
       let loggedInUser: User;
 
       if (mode === 'login') {
-        loggedInUser = await cloud.login(email, password);
+        loggedInUser = await cloud.login(email.trim(), password);
         
 
       } else {
@@ -57,9 +58,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
       onLogin({ ...loggedInUser, rememberMe: rememberMe && !isAdminMode });
     } catch (e: any) {
       const message = mode === 'recovery' ? 'Envoi indisponible. Vérifiez votre adresse et réessayez plus tard.'
+        : ['auth/network-request-failed','unavailable','permission-denied'].includes(e.code) ? 'Connexion au service impossible. Vérifiez le réseau puis réessayez.'
         : e.code === 'auth/too-many-requests' ? 'Trop de tentatives. Patientez avant de réessayer.'
         : mode === 'register' ? 'Inscription impossible. Utilisez au moins 12 caractères ou essayez de réinitialiser votre mot de passe.'
-        : 'E-mail ou mot de passe incorrect, ou accès refusé. Vous pouvez réinitialiser votre mot de passe.';
+        : 'Connexion refusée. Si vous avez utilisé Google, choisissez « Continuer avec Google ». Sinon, vérifiez votre adresse ou demandez à réinitialiser votre mot de passe AutoBook.';
       setError(message);
     } finally {
       setIsLoading(false);
@@ -70,13 +72,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
     setError(null);
     setIsLoading(true);
     try {
-      await cloud.prepareSession(rememberMe && !isAdminMode);
+      setShowPassword(false);
+      await cloud.prepareSession(rememberMe, isAdminMode);
       const loggedInUser = await cloud.loginWithGoogle();
-      if (isAdminMode && loggedInUser.role !== 'admin') {
-        await cloud.logout();
-        setError('Accès professionnel réservé au gérant.');
-        return;
-      }
+      if(isAdminMode || !loggedInUser)return;
       onLogin({ ...loggedInUser, rememberMe: rememberMe && !isAdminMode });
     } catch (e: any) {
       const message = e.code==='auth/popup-blocked' ? 'Autorisez la fenêtre Google pour vous connecter.' : 'Connexion Google non confirmée. Réessayez.';
@@ -170,14 +169,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
                 disabled={mode === 'recovery'} 
                 autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               />
-              <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white transition-colors">
+              <button type="button" aria-label={showPassword?"Masquer le mot de passe":"Afficher le mot de passe"} onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white transition-colors">
                 {showPassword ? <Lock size={16} /> : <KeyRound size={16} />}
               </button>
             </div>}
 
             {mode !== 'recovery' && (
               <div className="flex items-center justify-between">
-                <button type="button" hidden={isAdminMode} onClick={() => setRememberMe(!rememberMe)} className="flex items-center gap-2 group">
+                <button type="button" role="checkbox" aria-checked={rememberMe} hidden={isAdminMode} onClick={() => setRememberMe(!rememberMe)} className="flex items-center gap-2 group">
                   <div className={`w-5 h-5 rounded-lg border flex items-center justify-center transition-all ${rememberMe ? 'bg-nsp-primary border-nsp-primary' : 'bg-nsp-input border-white/10 group-hover:border-nsp-primary'}`}>
                     {rememberMe && <Check size={12} className="text-white" />}
                   </div>
@@ -192,6 +191,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
               </div>
             )}
 
+            {mode !== 'recovery' && <p className="text-xs text-gray-300">Sur votre téléphone personnel, cochez « Rester connecté » avant de vous connecter par Google ou par mot de passe.</p>}
             {mode === 'recovery' && (
               <div className="flex justify-end">
                 <button type="button" onClick={() => setMode('login')} className="text-[9px] text-gray-500 font-black uppercase tracking-widest hover:text-nsp-primary transition-colors">
@@ -239,7 +239,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
           </form>
         </div>
 
-        <button onClick={() => { setRememberMe(false); setIsAdminMode(!isAdminMode); setMode('login'); setError(null); setEmail(''); setPassword(''); }} className="group flex flex-col items-center gap-3 transition-all">
+        <button disabled={isLoading} onClick={() => { setShowPassword(false); setRememberMe(false); setIsAdminMode(!isAdminMode); setMode('login'); setError(null); setEmail(''); setPassword(''); }} className="group flex flex-col items-center gap-3 transition-all">
           <div className={`p-4 rounded-2xl border transition-all ${isAdminMode ? 'bg-nsp-primary/10 border-nsp-primary text-nsp-primary' : 'bg-nsp-input border-white/5 text-gray-700 group-hover:text-white'}`}>
              {isAdminMode ? <UserCircle2 size={24} /> : <LayoutDashboard size={24} />}
           </div>
