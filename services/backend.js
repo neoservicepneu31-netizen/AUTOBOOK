@@ -32,6 +32,13 @@ export async function serverToken(){
 export async function call(url,body,bearer,method='POST'){
   const r=await fetch(url,{method,headers:{'Content-Type':'application/json',...(bearer?{Authorization:'Bearer '+bearer}:{})},
     redirect:'error',signal:AbortSignal.timeout(12000),body:body===undefined?undefined:JSON.stringify(body)});
+  if(!r.ok && method==='GET' && url.startsWith(fs+'/') && url.includes('mask.fieldPaths=')){
+    // Only allow technical codes. Never log queries, credentials, IDs or customer data.
+    const detail=await r.json().catch(()=>null);
+    const reason=detail?.error?.details?.find(d=>d?.reason)?.reason;
+    const safe=value=>/^[A-Z_]{1,60}$/.test(value||'')?value:'UNKNOWN';
+    console.warn('dashboard-read',r.status,safe(detail?.error?.status),safe(reason));
+  }
   requireThat(r.ok,[404,409,412].includes(r.status)?409:502);
   return r.json();
 }
