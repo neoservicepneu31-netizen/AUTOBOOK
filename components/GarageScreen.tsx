@@ -1,3 +1,4 @@
+import { ConfirmCheck } from './ConfirmCheck';
 import { pushPlan } from '../services/prevention.js';
 
 import React, { useState, useEffect } from 'react';
@@ -183,7 +184,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
       }
       const status=await cloud.pushRequest('status',sub);
       setScheduled(status.scheduled);
-      const plan=pushPlan(cars.filter(c=>c.ownerId===user.id),invoices);
+      const plan=pushPlan(cars.filter(c=>c.ownerId===user.id),invoices,notifications);
       received.current=false;
       for(let attempt=0;attempt<2;attempt++){
         if (!status.enabled || attempt===1) {
@@ -233,7 +234,16 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
   const unreadCount = visibleNotices.filter(n => !n.read).length;
 
 
-  const [tab,setTab]=useState('garage');
+  const [tab,setTab]=useState(location.hash==='#rappels'?'reminders':'garage');
+  useEffect(()=>{
+    const open=()=>{if(location.hash==='#rappels') {
+      setTab('reminders');
+      history.replaceState(null,'',location.pathname+location.search);
+    }};
+    open();
+    window.addEventListener('hashchange',open);
+    return ()=>window.removeEventListener('hashchange',open);
+  },[]);
   const vehicles=React.useMemo(()=>cars.map(car=>{
     const docs=invoices.filter(i=>i.carId===car.id);
     const health=calculateMaintenanceStatus(car,docs,notifications);
@@ -277,7 +287,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
               </button>
               <div className="ab-tools">
                 <button onClick={()=>onViewInvoices(car.id)}><FolderOpen size={16}/>Factures ({docs.length})</button>
-                <button onClick={()=>onSelectCar(car.id)} className={alerts?'text-amber-300':'text-gray-300'}><Bell size={15}/>{alerts} rappel{alerts>1?'s':''}</button>
+                <button onClick={()=>setTab('reminders')} className={alerts?'text-amber-300':'text-gray-300'}><Bell size={15}/>{alerts} rappel{alerts>1?'s':''}</button>
                 <button aria-label={'Supprimer '+car.name} onClick={()=>onDeleteCar(car.id)}><Trash2 size={16}/></button>
               </div>
             </article>)}
@@ -316,10 +326,27 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
         </>}
         {tab==='reminders' && <div className="space-y-4">
           <div className="ab-section"><h2>Mes rappels</h2><button className="ab-small" onClick={notices}><Bell size={15}/> Non lus ({unreadCount})</button></div>
-          {vehicles.map(({car,alerts})=><div key={car.id} className="ab-row">
-            <button onClick={()=>onSelectCar(car.id)}><strong>{car.name}</strong><span>{alerts} rappel{alerts>1?'s':''} · Ouvrir le suivi</span></button>
+          {vehicles.map(({car,alerts,health})=><section key={car.id} className="rounded-3xl bg-nsp-card p-4 space-y-3">
+            <div className="ab-row">
+            <button onClick={()=>onSelectCar(car.id)}><strong>{car.name} · {car.plate}</strong><span>{alerts} rappel{alerts>1?'s':''} · Ouvrir le suivi</span></button>
             {visibleNotices.some(n=>n.carId===car.id&&!n.read)&&<button className="ab-link" onClick={()=>cloud.markAllCarNotificationsAsRead(car.id,user.id)}>Marquer comme lu</button>}
-          </div>)}
+            </div>
+            {health.pendingTasks.filter(t=>t.id.startsWith('check_')).map(t=>
+              <div key={t.id} className="border-t border-white/10 pt-3 space-y-2">
+                <p className="text-white font-semibold text-sm">{t.label}</p>
+                <ConfirmCheck carId={car.id} userId={user.id} title={t.label} notificationId={t.notificationId}/>
+              </div>)}
+            {health.checks.some(c=>c.due&&!health.pendingTasks.some(t=>t.id===c.id)) &&
+              <div aria-live="polite" className="border-t border-white/10 pt-3 space-y-3">
+                <h3 className="text-sm font-bold text-white">Prochains contrôles</h3>
+                {health.checks.filter(c=>c.due&&!health.pendingTasks.some(t=>t.id===c.id)).map(c=>
+                  <div key={c.id} className="text-xs text-gray-300">
+                    <p>{c.label}</p>
+                    {c.last && <span className="text-emerald-400">Contrôlé le {c.last.split('-').reverse().join('/')} · </span>}
+                    <span>Rappel le {c.due!.split('-').reverse().join('/')}</span>
+                  </div>)}
+              </div>}
+          </section>)}
         <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
           <h4 className="font-bold">Rappels d’entretien</h4>
           <p className="text-sm">Pression un mois après montage puis tous les 15 jours. Huile, liquide de frein et refroidissement chaque mois.</p>
@@ -363,6 +390,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
       {/* Article Modal */}
       <GarageNotificationsModal 
         isOpen={isNotificationsModalOpen}
+        cars={cars}
         notifications={visibleNotices}
         onClose={() => setIsNotificationsModalOpen(false)}
         onMarkAsRead={(id) => cloud.markNotificationAsRead(id)}

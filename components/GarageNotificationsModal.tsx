@@ -1,8 +1,10 @@
+import { ConfirmCheck } from './ConfirmCheck';
 import React from 'react';
 import { Bell, X, Info, AlertTriangle, AlertCircle, CheckCircle2, Trash2 } from 'lucide-react';
 import { AppNotification } from '../types';
 
 interface GarageNotificationsModalProps {
+  cars: {id:string;name:string;plate:string}[];
   isOpen: boolean;
   notifications: AppNotification[];
   onClose: () => void;
@@ -13,7 +15,7 @@ interface GarageNotificationsModalProps {
 }
 
 export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> = ({
-  isOpen,
+  cars, isOpen,
   notifications,
   onClose,
   onMarkAsRead,
@@ -76,6 +78,7 @@ export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> =
                   <div className="flex justify-between items-start mb-1">
                     <h4 className={`font-black text-[10px] uppercase tracking-tight ${notif.read ? 'text-gray-400' : 'text-white'}`}>
                       {notif.title}
+                      {notif.carId && <span className="block text-xs text-gray-300 mt-1">{cars.find(c=>c.id===notif.carId)?.plate}</span>}
                     </h4>
                     <span className="text-[7px] text-gray-600 font-black uppercase">
                       {new Date(notif.date).toLocaleDateString()}
@@ -87,12 +90,13 @@ export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> =
 
                   {notif.actionRequired && !notif.actionDone && (
                     <div className="mt-4 flex gap-2">
-                       <button 
+                       {notif.carId ? <ConfirmCheck userId={notif.userId} carId={notif.carId} title={notif.title} notificationId={notif.id}/> :
+                       <button
                         onClick={(e) => { e.stopPropagation(); onMarkAsDone(notif.id); }}
                         className="flex-1 bg-nsp-primary text-white py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest flex items-center justify-center gap-2 shadow-lg active:scale-95 transition-all"
                        >
                          <CheckCircle2 size={14} /> Marquer comme effectué
-                       </button>
+                       </button>}
                        <button 
                         onClick={(e) => { e.stopPropagation(); onMarkAsRead(notif.id); }}
                         className="px-4 bg-nsp-input text-gray-400 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest active:scale-95 transition-all"

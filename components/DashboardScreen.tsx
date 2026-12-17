@@ -1,3 +1,4 @@
+import { ConfirmCheck } from './ConfirmCheck';
 import { PhotoPicker } from './PhotoPicker';
 import {InvoiceReport} from './InvoiceReport';
 import { prevention } from '../services/prevention.js';
@@ -119,6 +120,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   };
 
   const proactiveStatus = calculateMaintenanceStatus(car, invoices, notifications);
+  const pressureDue=proactiveStatus.checks.find(c=>c.id==="check_tires")?.due;
   const lastMileage = proactiveStatus.currentKm;
   const firstDate=new Date(car.firstRegistrationDate);
   const today=new Date();
@@ -303,7 +305,9 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           {prevention(invoices).map(e=><button key={e.kind} onClick={()=>setViewingInvoice(e.invoice)} className="text-left block w-full border-t border-white/10 pt-2">
             <strong className="text-white">{e.label}</strong>
             <span className="block text-gray-300">Facture du {e.invoice.date.split('-').reverse().join('/')} · {e.invoice.title}</span>
-            <span className="block text-white">Rappel le {e.alert.split('-').reverse().join('/')} · Échéance le {e.due.split('-').reverse().join('/')}{e.estimate?' à confirmer':''}</span>
+            {e.kind==='tires' && pressureDue ?
+              <span className="block text-white">Prochain contrôle de pression le {pressureDue.split('-').reverse().join('/')}</span> :
+            <span className="block text-white">Rappel le {e.alert.split('-').reverse().join('/')} · Échéance le {e.due.split('-').reverse().join('/')}{e.estimate?' à confirmer':''}</span>}
           </button>)}
         </section>}
         {/* Diagnostic Banner */}
@@ -572,21 +576,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                               <div className="flex-1">
                                  <div className="flex justify-between items-start">
                                    <p className="text-white font-black text-xs uppercase">{task.label}</p>
-                                   {task.notificationId && (
-                                     <button 
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        cloud.markNotificationAsDone(task.notificationId!);
-                                        onNotify('success', 'Diagnostic', '✅ Intervention validée.');
-                                      }}
-                                      className="p-1.5 bg-nsp-success/20 text-nsp-success rounded-lg hover:bg-nsp-success hover:text-white transition-all"
-                                      title="Marquer comme fait"
-                                     >
-                                       <CheckCircle2 size={12} />
-                                     </button>
-                                   )}
                                  </div>
                                  <p className="text-[10px] text-gray-500 font-medium mt-1">{task.basis}</p>
+                                 {(task.id.startsWith('check_') || task.notificationId) && <div className="mt-3">
+                                   <ConfirmCheck userId={user.id} carId={car.id} title={task.label} notificationId={task.notificationId}/>
+                                 </div>}
                               </div>
                            </div>
                         ))}
