@@ -60,8 +60,13 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
       setDetectedSpecs(scan.detectedSpecs);
       setHighlightKm(!scan.form.km);
     } catch (error: any) {
-      console.error("AI Analysis Failed:", error);
-      setAnalysisError("IA : Lecture difficile. Complétez manuellement.");
+      const message = error?.name==='TimeoutError'||error?.status===504
+        ? 'Le délai de lecture est dépassé. Réessayez dans un instant.'
+        : error?.status===429 ? 'Trop de scans en cours. Réessayez dans une minute.'
+        : error?.status===422 ? 'Lecture incomplète. Reprenez la photo ou complétez les champs.'
+        : [401,403].includes(error?.status) ? 'Vérifiez votre connexion au compte et votre adresse e-mail.'
+        : 'Service de lecture indisponible. Réessayez ou complétez les champs.';
+      setAnalysisError(message);
       setHighlightKm(true);
     } finally {
       setIsAnalyzing(false);
