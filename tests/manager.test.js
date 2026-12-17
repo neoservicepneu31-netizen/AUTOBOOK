@@ -26,6 +26,10 @@ function backend(calls){
   return async(url,body)=>{
     calls.push({url,body});
     if(url.endsWith(':commit'))return {writeResults:[{updateTime:'lock'}]};
+    if(url.includes('mask.fieldPaths=')){
+      const u=new URL(url);
+      return {documents:records[u.pathname.split('/').pop()]};
+    }
     if(url.endsWith(':runQuery')){
       const q=body.structuredQuery;
       const f=q.where?.fieldFilter;
@@ -156,5 +160,28 @@ test('un seul gérant avec UID et adresse Google concordants',()=>{
   } finally {
     process.env.AUTOBOOK_MANAGER_UIDS='boss';
     process.env.AUTOBOOK_MANAGER_EMAIL=email;
+  }
+});
+
+test('console paginée en lecture seule, champs limités, sans requête de projection',async()=>{
+  let pages=0;
+  const data=await handle({action:'list'},'boss','mock',async(url,body,token,method)=>{
+    const u=new URL(url),collection=u.pathname.split('/').pop();
+    assert.equal(method,'GET');assert.equal(body,undefined);assert.equal(token,'mock');
+    assert.deepEqual(u.searchParams.getAll('mask.fieldPaths'),{
+      users:['name','email','role','createdAt','passwordResetRequested'],
+      cars:['ownerId','name','plate','initialKm'],invoices:['carId']
+    }[collection]);
+    if(collection!=='users')return {};
+    pages++;
+    if(pages===1)return {nextPageToken:'a+b/='};
+    assert.equal(u.searchParams.get('pageToken'),'a+b/=');
+    return {documents:records.users};
+  });
+  assert.equal(pages,2);assert.equal(data.users.length,1);assert.deepEqual(data.cars,[]);
+});
+test('refuser les résultats partiels si pagination invalide ou accès refusé',async()=>{
+  for(const page of [{nextPageToken:'loop'},{error:{code:403}},{documents:'invalid'}]){
+    await assert.rejects(handle({action:'list'},'boss','mock',async()=>page),{status:502});
   }
 });
