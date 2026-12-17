@@ -44,8 +44,35 @@ export function prevention(invoices,day=dayInParis()) {
   }
   return plan.sort((a,b)=>a.alert.localeCompare(b.alert));
 }
-export function pushPlan(cars,invoices) {
-  return cars.map(car=>({car:String(car.id),events:prevention(invoices.filter(i=>i.carId===car.id)).map(e=>({
-    kind:e.kind,alert:e.alert,due:e.due
-  }))}));
+
+export const checkLabels = {
+  check_tires:'Vérifier la pression des pneus',
+  check_fluids:'Vérifier les niveaux (Lave-glace, Refroidissement)',
+  check_brakes:'Vérifier le niveau du liquide de frein',
+  check_oil:"Vérifier le niveau d'huile moteur"
+};
+
+export function checkSchedule(car, events, notices) {
+  const tires=events.find(e=>e.kind==='tires');
+  return Object.entries(checkLabels).map(([id,label])=>{
+    const latest=notices.filter(n=>n.carId===car.id && n.title===label && n.actionDone)
+      .map(n=>Date.parse(n.completedAt || n.date)).filter(Number.isFinite)
+      .reduce((a,b)=>Math.max(a,b),-Infinity);
+    const last=Number.isFinite(latest)?dayInParis(new Date(latest)):null;
+    const base=last || (validDay(car.firstRegistrationDate)?car.firstRegistrationDate:null);
+    const pressure=id==='check_tires';
+    const afterMount=pressure && tires && (!last || last<tires.invoice.date);
+    const due=afterMount ? tires.due : !base ? null : pressure ? shift(base,0,15) : shift(base,1);
+    return {id,label,last,due,basis:afterMount?'Montage du '+tires.invoice.date:pressure?'Tous les 15 jours':'Chaque mois'};
+  });
+}
+
+export function pushPlan(cars,invoices,notices) {
+  return cars.map(car=>{
+    const plan=prevention(invoices.filter(i=>i.carId===car.id));
+    const events=plan.map(({kind,alert,due})=>({kind,alert,due}));
+    if (!Array.isArray(notices)) return {car:String(car.id),events};
+    const checks=checkSchedule(car,plan,notices).filter(c=>c.due).map(({id,due})=>({kind:id,due}));
+    return {car:String(car.id),events,checks};
+  });
 }

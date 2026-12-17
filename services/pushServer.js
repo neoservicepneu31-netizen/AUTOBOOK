@@ -7,7 +7,7 @@ import { generateVAPIDKeys, sendNotification } from 'web-push';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const scope = process.env.VERCEL_ENV === 'production' ? 'live' : 'preview';
 const prefix = 'autobook/' + scope + '/';
-import { validDay, names } from './prevention.js';
+import { checkLabels, validDay, names } from './prevention.js';
 const labels = {brakes:'niveau du liquide de frein',tires:'pression des pneus', oil:'niveau d’huile', fluids:'liquide de refroidissement'};
 const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone:'Europe/Paris' });
 export function nextDate(day, kind) {
@@ -82,8 +82,9 @@ export async function deliver(path, day, send, storage=store) {
   const tag = await storage.write(path,state,row.etag);
   const messages=pending.map(k=>labels[k]);
   for (const e of events) {
-    const task=e.kind==='tires'?'Pression des pneus':e.kind==='inspection'?'Vérifier le contrôle technique':names[e.kind];
-    messages.push(task+' · '+(e.due>day?'prévu le ':'échéance du ')+e.due.split('-').reverse().join('/'));
+    const task=checkLabels[e.kind] || (e.kind==='tires'?'Pression des pneus':e.kind==='inspection'?'Vérifier le contrôle technique':names[e.kind]);
+    if (Object.hasOwn(checkLabels,e.kind)) messages.push(task);
+    else messages.push(task+' · '+(e.due>day?'prévu le ':'échéance du ')+e.due.split('-').reverse().join('/'));
   }
   const payload=JSON.stringify({body:[...new Set(messages)].join(' · ').slice(0,190),tag:'maintenance-'+day});
   const batch=digest(JSON.stringify([pending.map(k=>[k,state.next[k]]),events.map(e=>[e.id,e.next])]));
@@ -103,7 +104,8 @@ export async function deliver(path, day, send, storage=store) {
   }
   if (count === retained.length) for (const kind of pending) state.next[kind]=nextDate(day,kind);
   if (count === retained.length) for (const e of events) {
-    if (e.kind==='tires') e.next=nextDate(day,'tires');
+    if (Object.hasOwn(checkLabels,e.kind)) e.next=nextDate(day,e.kind.slice(6));
+    else if (e.kind==='tires') e.next=nextDate(day,'tires');
     else e.next=e.due>day?e.due:null;
   }
   state.devices=retained;
@@ -166,9 +168,17 @@ export default async function handler(req,res) {
       if (action==='sync' && !state.devices.length) return reply(200,{enabled:false});
       if (Array.isArray(req.body.plan)) {
         const events=[];
+        const perCar=req.body.plan.every(item=>Array.isArray(item?.checks));
         for (const item of req.body.plan.slice(0,100)) {
           if (!Array.isArray(item.events) || typeof item.car!=='string') return reply(400);
+          if (perCar) for (const {kind,due} of item.checks.slice(0,4)) {
+            if (!Object.hasOwn(checkLabels,kind) || !validDay(due)) return reply(400);
+            const id=digest(uid+':'+item.car+':'+kind+':'+due);
+            const old=state.events?.find(e=>e.id===id);
+            events.push(old || {id,kind,due,next:due});
+          }
           for (const event of item.events.slice(0,7)) {
+            if (perCar && event.kind==='tires') continue;
             const {kind,due,alert}=event;
             if (!Object.hasOwn(names,kind)||!validDay(due)||!validDay(alert)||alert>due) return reply(400);
             const id=digest(uid+':'+item.car+':'+kind+':'+due);
@@ -177,9 +187,11 @@ export default async function handler(req,res) {
           }
         }
         state.events=events;
-        if (events.some(e=>e.kind==='tires')) delete state.next.tires;
-        else state.next.tires??=nextDate(day,'tires');
-        state.next.brakes??=nextDate(day,'brakes');
+        if (perCar) state.next={};
+        else {
+          for (const kind of Object.keys(labels)) state.next[kind]??=nextDate(day,kind);
+          if (events.some(e=>e.kind==='tires')) delete state.next.tires;
+        }
       }
     }
     if (action==='sync') {

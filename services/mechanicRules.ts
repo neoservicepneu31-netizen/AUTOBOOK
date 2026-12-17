@@ -1,4 +1,4 @@
-import { prevention, kinds, dayInParis, shift, validDay } from './prevention.js';
+import { checkSchedule, prevention, kinds, dayInParis, shift, validDay } from './prevention.js';
 
 import type { Invoice, Car, AppNotification } from '../types';
 
@@ -18,6 +18,7 @@ interface MaintenanceStatus {
   message: string;
   nextDeadline: string;
   alerts: string[];
+  checks: ReturnType<typeof checkSchedule>;
   pendingTasks: {id: string, label: string, severity: 'low' | 'high', basis?: string, notificationId?: string} [];
   upcomingDeadlines: {id: string, label: string, date: string, type: 'CT' | 'REVISION', notificationId?: string} [];
   tireHealth?: {
@@ -46,27 +47,9 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const maintenance = invoices.filter(i=>i.type==='maintenance');
   const plan=prevention(maintenance);
   const tireEvent=plan.find(e=>e.kind==='tires');
-  // Only an explicit completion resets each inspection, independently of invoices.
-  for (const [id, label, severity] of [
-    ['check_tires', 'Vérifier la pression des pneus', 'low'],
-    ['check_fluids', 'Vérifier les niveaux (Lave-glace, Refroidissement)', 'low'],
-    ['check_brakes', 'Vérifier le niveau du liquide de frein', 'low'],
-    ['check_oil', "Vérifier le niveau d'huile moteur", 'low']
-  ] as const) {
-    const history = notifications.filter(n => n.carId === car.id && n.title === label && n.actionDone);
-    const latest = Math.max(...history.map(n => Date.parse((n as AppNotification & {completedAt?: string}).completedAt || n.date)).filter(Number.isFinite));
-    const due = new Date(Number.isFinite(latest) ? latest : car.firstRegistrationDate + 'T00:00:00');
-    due.setHours(0,0,0,0);
-    if (id === 'check_tires' && tireEvent && (!Number.isFinite(latest) || dayInParis(new Date(latest))<tireEvent.due)) {
-      due.setTime(new Date(tireEvent.due+'T00:00:00').getTime());
-    } else if (id === 'check_tires') due.setDate(due.getDate()+15);
-    else {
-      const day = due.getDate();
-      due.setMonth(due.getMonth()+2, 0);
-      due.setDate(Math.min(day,due.getDate()));
-    }
-    if (today >= due) pendingTasks.push({ id, label, severity,
-      basis: (id === 'check_tires' ? (tireEvent?'Montage du '+tireEvent.invoice.date:'Tous les 15 jours') : 'Chaque mois') + ' · Validez après contrôle.' });
+  const checks=checkSchedule(car,plan,notifications);
+  for (const {id,label,due,basis} of checks) {
+    if (due && due<=dayInParis(today)) pendingTasks.push({id,label,severity:'low',basis});
   }
 
   const make = car.name.split(' ')[0].toUpperCase();
@@ -256,7 +239,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
     message, 
     nextDeadline: (!ct&&ctDue&&ctDue<=dayInParis(today))?'À vérifier':dateCT+(ct?.estimate?' (à confirmer)':''), 
     alerts,
-    pendingTasks: filteredPendingTasks,
+    checks, pendingTasks: filteredPendingTasks,
     upcomingDeadlines: filteredUpcomingDeadlines,
     tireHealth: {
       mileageSinceChange,

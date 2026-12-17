@@ -14,7 +14,6 @@ import {
   deleteDoc,
   Timestamp,
   limit,
-  orderBy,
   getDoc,
   getDocFromServer,
   updateDoc, getDocsFromServer,
@@ -526,13 +525,15 @@ class CloudConnector {
   listenToUserNotifications(userId: string, callback: (notifications: AppNotification[]) => void) {
     if (!this.isConnected()) return null;
     const path = "notifications";
-    const q = query(collection(db, "notifications"), where("userId", "==", userId), orderBy("date", "desc"));
-    return onSnapshot(q, (snapshot) => {
+    const q = query(collection(db, "notifications"), where("userId", "==", userId));
+    return onSnapshot(q, {includeMetadataChanges:true}, (snapshot) => {
+      if (snapshot.metadata.hasPendingWrites || snapshot.metadata.fromCache) return;
       const rows = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as AppNotification & {completedAt?: string}));
+      rows.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));
       // Legacy clients could issue the same check repeatedly before a write was acknowledged.
       const completed = new Map<string, number>();
       const key = (n: AppNotification) => n.carId + ':' + n.title;
-      const periodic = (n: AppNotification) => /^task_/.test(n.id) && /_check_(oil|fluids|tires|brakes)_/.test(n.id);
+      const periodic = (n: AppNotification) => /^(task|done)_/.test(n.id) && /_check_(oil|fluids|tires|brakes)_/.test(n.id);
       for (const n of rows) {
         if (periodic(n) && n.actionDone) {
           completed.set(key(n), Math.max(completed.get(key(n)) || 0, Date.parse(n.completedAt || n.date)));
@@ -562,7 +563,7 @@ class CloudConnector {
   }
 
   async markNotificationAsDone(notificationId: string): Promise<void> {
-    if (!this.isConnected()) return;
+    if (!this.isConnected()) throw new Error('Connexion requise');
     const path = `notifications/${notificationId}`;
     try {
       await setDoc(doc(db, "notifications", notificationId), { actionDone: true, read: true, completedAt: new Date().toISOString() }, { merge: true });
