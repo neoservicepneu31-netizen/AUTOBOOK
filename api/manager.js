@@ -1,0 +1,114 @@
+import {serverToken,serverConfigured,environmentAllowed,call,fs,accounts,root} from '../services/backend.js';
+import {createHash,randomUUID} from 'node:crypto';
+import {del} from '@vercel/blob';
+import cfg from '../services/project.js';
+import {identity,authorize,requireThat,managers,AccessError} from '../services/identity.js';
+
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const str=stringValue=>({stringValue});
+const uidOK=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+const basic=['name','email','role','createdAt','passwordResetRequested'];
+const decode=d=>Object.fromEntries(Object.entries(d.fields||{}).map(([k,v])=>[k,Object.values(v)[0]]));
+const idOf=d=>d.name.split('/').pop();
+const enabled=environmentAllowed;
+export function clientOnly(uid,member,email,actor){
+  requireThat(uidOK(uid) && actor!==uid && !managers().includes(uid) && member.role==='user');
+  requireThat(typeof email==='string' && member.email===email && /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email),409);
+}
+export async function handle(input,actor,token,request=call,remove=del){
+  const {action,uid,email}=input;
+  const query=async (collectionId,keys,field,value)=>{
+    const structuredQuery={from:[{collectionId}],select:{fields:keys.map(fieldPath=>({fieldPath}))}};
+    if(field) structuredQuery.where={fieldFilter:{field:{fieldPath:field},op:'EQUAL',value:str(value)}};
+    const rows=await request(fs+':runQuery',{structuredQuery},token);
+    requireThat(Array.isArray(rows) && rows.every(r=>!r.error),502);
+    return rows.filter(r=>r.document).map(r=>r.document);
+  };
+  if(action==='list'){
+    const [profiles,vehicles,documents]=await Promise.all([query('users',basic),query('cars',['ownerId','name','plate','initialKm']),query('invoices',['carId'])]);
+    const users=profiles.map(d=>({...decode(d),id:idOf(d)})).filter(u=>u.role==='user' && !managers().includes(u.id))
+      .map(u=>({id:u.id,name:String(u.name||'Sans nom'),email:String(u.email||''),createdAt:u.createdAt,passwordResetRequested:u.passwordResetRequested===true,role:'user'}));
+    const ids=new Set(users.map(u=>u.id));
+    const cars=vehicles.map(d=>{const f=decode(d);return {id:idOf(d),ownerId:f.ownerId,name:String(f.name||'Véhicule'),plate:String(f.plate||''),initialKm:Number(f.initialKm)||0}}).filter(c=>ids.has(c.ownerId));
+    const owned=new Set(cars.map(c=>c.id));
+    const invoices=documents.map(d=>({carId:decode(d).carId})).filter(i=>owned.has(i.carId));
+    const write=enabled() && process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
+    return {users,cars,invoices,rights:{write,remove:!!(write && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN)}};
+  }
+  requireThat(['mail','reset','notify','support','delete'].includes(action) && uidOK(uid),400);
+  requireThat(process.env.AUTOBOOK_MANAGER_WRITES==='enabled');
+  const profile=await request(fs+'/users/'+uid,undefined,token,'GET');
+  clientOnly(uid,decode(profile),email,actor);
+  const authUser=(await request(accounts+'lookup',{localId:[uid]},token)).users?.[0];
+  const retry=action==='delete' && decode(profile).deleting===true && !authUser;
+  requireThat(retry || (authUser?.localId===uid && authUser.email===email),409);
+  const commit=writes=>request(fs+':commit',{writes},token);
+  const record=()=>({update:{name:root+'/managerEvents/'+randomUUID(),fields:{
+    manager:str(hash(actor)),target:str(hash(uid)),action:str(action),date:str(new Date().toISOString())}},currentDocument:{exists:false}});
+  const profileWrite=(key,val)=>({update:{name:profile.name,fields:{[key]:{booleanValue:val}}},updateMask:{fieldPaths:[key]},currentDocument:{updateTime:profile.updateTime}});
+  if(action==='support'){
+    requireThat(typeof input.pending==='boolean',400);
+    await commit([profileWrite('passwordResetRequested',input.pending),record()]);
+  }else if(action==='notify'){
+    requireThat(typeof input.title==='string' && input.title.trim() && input.title.length<200 && typeof input.message==='string' && input.message.trim() && input.message.length<1000 && ['success','info','warning','error'].includes(input.type),400);
+    const id=randomUUID();
+    await commit([{update:{name:root+'/notifications/'+id,fields:{id:str(id),userId:str(uid),title:str(input.title),message:str(input.message),type:str(input.type),date:str(new Date().toISOString()),read:{booleanValue:false}}},currentDocument:{exists:false}},record()]);
+  }else if(action==='delete'){
+    requireThat(input.confirm===true && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN);
+    // Freeze first. A failed operation leaves a locked, retryable profile.
+    const lock=await commit([profileWrite('deleting',true),record()]);
+    const lockedAt=lock.writeResults?.[0]?.updateTime;
+    requireThat(lockedAt,502);
+    if(!retry) await request(accounts+'update',{localId:uid,disableUser:true},token);
+    const cars=await query('cars',['ownerId'],'ownerId',uid);
+    const notes=await query('notifications',['userId'],'userId',uid);
+    const pending=[...await query('transfers',['buyer'],'buyer',uid),...await query('transfers',['seller'],'seller',uid)];
+    const docs=[];
+    for(const car of cars) docs.push(...await query('invoices',['carId'],'carId',idOf(car)));
+    const writes=[...pending,...docs,...notes,...cars].map(d=>({delete:d.name,currentDocument:{updateTime:d.updateTime}}));
+    for(const car of cars) writes.push({update:{name:root+'/retiredCars/'+idOf(car),fields:{retired:{booleanValue:true}}},currentDocument:{exists:false}});
+    writes.push({delete:root+'/analysisLimits/'+hash(uid)});
+    requireThat(writes.length<=490,409);
+    await remove('autobook/'+(process.env.VERCEL_ENV==='production'?'live':'preview')+'/devices/'+hash(uid)+'.json');
+    if(writes.length) await commit(writes);
+    if(!retry) await request(accounts+'delete',{localId:uid},token);
+    await commit([{delete:profile.name,currentDocument:{updateTime:lockedAt}},record()]);
+  }else{
+    requireThat(!authUser.disabled && !decode(profile).deleting,409);
+    const when=Date.now();
+    const key=root+'/managerLimits/'+hash(uid+':'+action);
+    const lock=await request(fs+':batchGet',{documents:[key]},token);
+    const prior=lock[0]?.found;
+    requireThat(prior || lock[0]?.missing===key,502);
+    requireThat(!prior || when-Date.parse(prior.updateTime)>60000,429);
+    await commit([{update:{name:key,fields:{date:str(new Date().toISOString())}},currentDocument:prior?{updateTime:prior.updateTime}:{exists:false}},record()]);
+    if(action==='reset'){
+      await request('https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key='+encodeURIComponent(cfg.apiKey),{requestType:'PASSWORD_RESET',email});
+    }else{
+      requireThat(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL,503);
+      const text=input.invite===true?'Bienvenue sur AutoBook. Ouvrez votre garage sur https://autobook-zxwf.vercel.app/':input.text;
+      requireThat(typeof text==='string' && text.trim() && text.length<=3000,400);
+      await request('https://api.resend.com/emails',{from:process.env.RESEND_FROM_EMAIL,to:[email],subject:input.invite?'Bienvenue sur AutoBook':'Assistance AutoBook',text},process.env.RESEND_API_KEY);
+    }
+  }
+  return {ok:true};
+}
+export default async function manager(req,res){
+  res.setHeader('Cache-Control','private, no-store');
+  try {
+    requireThat(req.method==='POST',405);
+    requireThat(req.headers['content-type']?.startsWith('application/json'),415);
+    requireThat(req.headers.authorization?.startsWith('Bearer '),401);
+    requireThat(enabled() && serverConfigured(),503);
+    const who=await identity(req.headers.authorization);
+    authorize(who,req.body?.action);
+    if(req.body.action==='session'){
+      await serverToken();
+      return res.status(200).json({authorized:true});
+    }
+
+    requireThat(req.body.action==='list' || process.env.AUTOBOOK_MANAGER_WRITES==='enabled');
+    const token=await serverToken();
+    res.status(200).json(await handle(req.body,who.user.localId,token));
+  }catch(e){res.status(e instanceof AccessError?e.status:503).json({ok:false});}
+}
