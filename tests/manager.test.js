@@ -1,0 +1,160 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import manager,{handle,clientOnly} from '../api/manager.js';
+import {root} from '../services/backend.js';
+import analysis from '../api/analysis.js';
+import {authorize,identity} from '../services/identity.js';
+import {matchesClient,privateEmail} from '../services/support.ts';
+import {db} from '../services/storageService.ts';
+import {readFileSync} from 'node:fs';
+process.env.AUTOBOOK_MANAGER_UIDS='boss';
+process.env.AUTOBOOK_LOCAL_TEST='isolated';
+delete process.env.VERCEL_ENV;
+process.env.AUTOBOOK_MANAGER_WRITES='enabled';
+process.env.AUTOBOOK_ALLOW_DELETE='enabled';
+process.env.BLOB_READ_WRITE_TOKEN='mock';
+const email='client@example.invalid';
+process.env.AUTOBOOK_MANAGER_EMAIL=email;
+const account={user:{localId:'boss',email,emailVerified:true,providerUserInfo:[{providerId:'google.com',email}]},claims:{email,email_verified:true,auth_time:Math.floor(Date.now()/1000),firebase:{sign_in_provider:'google.com'}}};
+const base={uid:'client',email};
+const doc=(name,props)=>({name:'root/'+name,updateTime:'time',fields:Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{stringValue:v}]))});
+const records={transfers:[doc('transfers/c',{buyer:'client',seller:'previous'})],users:[doc('users/client',{email,name:'Démo',role:'user',secret:'private'}),doc('users/boss',{email,role:'user'})],
+cars:[doc('cars/c',{ownerId:'client',plate:'AA-123-BB',grayCardUrl:'private'}),doc('cars/other',{ownerId:'unknown'})],
+invoices:[doc('invoices/f',{carId:'c',imageUrl:'private'}),doc('invoices/o',{carId:'other'})],
+notifications:[doc('notifications/n',{userId:'client'})]};
+function backend(calls){
+  return async(url,body)=>{
+    calls.push({url,body});
+    if(url.endsWith(':commit'))return {writeResults:[{updateTime:'lock'}]};
+    if(url.endsWith(':runQuery')){
+      const q=body.structuredQuery;
+      const f=q.where?.fieldFilter;
+      return records[q.from[0].collectionId].filter(d=>!f || d.fields[f.field.fieldPath].stringValue===f.value.stringValue).map(document=>({document}));
+    }
+    if(url.endsWith('/users/client')) return records.users[0];
+    if(url.endsWith(':lookup')) return {users:[{localId:'client',email}]};
+    if(url.endsWith(':batchGet')) return [{missing:body.documents[0]}];
+    return {};
+  };
+}
+test('aucune identité anonyme pour les API gérant et analyse',async()=>{
+  for(const endpoint of [manager,analysis]){
+    const res={setHeader(){},status(n){this.code=n;return this},json(value){this.value=value}};
+    await endpoint({method:'POST',headers:{'content-type':'application/json'},body:{}},res);
+    assert.equal(res.code,401);assert.deepEqual(res.value,{ok:false});
+  }
+  await assert.rejects(identity(''),{status:401});
+});
+test('gérant vérifié et autorisé, refus des autres sessions',()=>{
+  authorize(account,'list');
+  for(const change of [{email_verified:false},{firebase:{sign_in_provider:'password'}},{email:'another@example.invalid'},{auth_time:0}]){
+    assert.throws(()=>authorize({...account,claims:{...account.claims,...change}},'list'));
+  }
+  assert.throws(()=>authorize({...account,user:{...account.user,localId:'client'}},'list'));
+});
+test('réauthentification récente exigée pour la suppression',()=>{
+  const older={...account,claims:{...account.claims,auth_time:account.claims.auth_time-360}};
+  authorize(older,'list');assert.throws(()=>authorize(older,'delete'));
+});
+test('refus de suppression du gérant, et d’une adresse différente',()=>{
+  for(const uid of ['boss','']) assert.throws(()=>clientOnly(uid,{role:'user',email},email,'boss'));
+  assert.throws(()=>clientOnly('client',{role:'admin',email},email,'boss'));
+  assert.throws(()=>clientOnly('client',{role:'user',email},'different@example.invalid','boss'));
+});
+test('recherche accentuée, plaque et adresse masquée',()=>{
+  assert.ok(matchesClient('demo',{name:'Démo',email},[]));
+  assert.ok(matchesClient('aa123bb',{name:'Démo',email},['AA-123-BB']));
+  assert.ok(!privateEmail(email).includes('client'));
+});
+test('projection sans fichier, autre garage ni gérant',async()=>{
+  const calls=[];
+  const data=await handle({action:'list'},'boss','mock',backend(calls));
+  assert.deepEqual([data.users.length,data.cars.length,data.invoices.length],[1,1,1]);
+  assert.ok(!JSON.stringify(data).includes('private'));
+  assert.ok(!JSON.stringify(calls).includes('imageUrl'));
+  assert.ok(!JSON.stringify(calls).includes('grayCardUrl'));
+});
+test('réinitialisation par lien exclusivement, aucun effacement',async()=>{
+  const calls=[];
+  await handle({...base,action:'reset'},'boss','mock',backend(calls));
+  assert.deepEqual(calls.at(-1).body,{requestType:'PASSWORD_RESET',email});
+  assert.ok(!calls.some(c=>c.url.includes(':delete')));
+});
+test('refus d’un doublon immédiat',async()=>{
+  const f=backend([]);
+  await assert.rejects(handle({...base,action:'reset'},'boss','mock',(url,b)=>url.endsWith(':batchGet')?[{found:{updateTime:new Date().toISOString()}}]:f(url,b)),{status:429});
+});
+test('suivi de demande limité au seul indicateur',async()=>{
+  const calls=[];
+  await handle({...base,action:'support',pending:true},'boss','mock',backend(calls));
+  assert.deepEqual(calls.at(-1).body.writes[0].updateMask.fieldPaths,['passwordResetRequested']);
+});
+test('aucune suppression sans confirmation explicite ni autorisation de mise en service',async()=>{
+  const calls=[];
+  await assert.rejects(handle({...base,action:'delete'},'boss','mock',backend(calls)));
+  process.env.AUTOBOOK_ALLOW_DELETE='off';
+  try{await assert.rejects(handle({...base,action:'delete',confirm:true},'boss','mock',backend(calls)));}
+  finally{process.env.AUTOBOOK_ALLOW_DELETE='enabled';}
+  assert.ok(!calls.some(c=>c.url.endsWith(':commit')));
+});
+test('simulation de suppression ciblée, sans toucher à un autre client',async()=>{
+  const calls=[],removed=[];
+  await handle({...base,action:'delete',confirm:true},'boss','mock',backend(calls),async path=>removed.push(path));
+  const deletes=calls.flatMap(c=>c.body?.writes||[]).map(w=>w.delete).filter(Boolean);
+  assert.match(deletes[4],/\/analysisLimits\/[a-f0-9]{64}$/);
+  assert.deepEqual(deletes.filter(d=>!d.includes('/analysisLimits/')),['root/transfers/c','root/invoices/f','root/notifications/n','root/cars/c','root/users/client']);
+  assert.ok(calls.some(c=>c.url.endsWith('accounts:delete')));
+  const batch=calls.find(c=>c.body?.writes?.some(w=>w.delete==='root/cars/c')).body.writes;
+  assert.deepEqual(batch.find(w=>w.update?.name===root+'/retiredCars/c')?.update.fields,{retired:{booleanValue:true}});
+  assert.equal(removed.length,1);
+});
+test('échec du retrait des rappels interrompant la suppression définitive',async()=>{
+  const calls=[];
+  await assert.rejects(handle({...base,action:'delete',confirm:true},'boss','mock',backend(calls),async()=>{throw Error('offline')}));
+  assert.ok(!calls.some(c=>c.url.endsWith('accounts:delete')));
+});
+test('le changement de session vide les documents en mémoire',()=>{
+  db.session.set('client');db.invoices.saveAll([{id:'demo'}]);db.session.set('other');
+  assert.deepEqual(db.invoices.getAll(),[]);
+});
+test('aucun privilège transversal dans la règle Firestore locale',()=>{
+  const rules=readFileSync('firestore.rules','utf8');
+  assert.ok(!rules.includes('isAdmin()')); assert.match(rules,/email_verified == true/);
+  assert.match(rules,/request.resource.data.carId == resource.data.carId/);
+});
+
+test('pas de données de test présentées comme des demandes réelles',async()=>{
+  const data=await handle({action:'list'},'boss','mock',backend([]));
+  assert.equal(data.users.filter(x=>x.passwordResetRequested).length,0);
+});
+test('désactivation des écritures appliquée avant tout appel distant',async()=>{
+  const calls=[];
+  process.env.AUTOBOOK_MANAGER_WRITES='off';
+  try {
+    await assert.rejects(handle({...base,action:'mail',text:'bonjour'},'boss','mock',backend(calls)));
+    assert.equal(calls.length,0);
+    const status=await handle({action:'list'},'boss','mock',backend(calls));
+    assert.deepEqual(status.rights,{write:false,remove:false});
+  }finally{process.env.AUTOBOOK_MANAGER_WRITES='enabled'}
+});
+test('l’adresse de connexion doit correspondre au profil avant un envoi',async()=>{
+  const calls=[],f=backend(calls);
+  await assert.rejects(handle({...base,action:'reset'},'boss','mock',(url,b)=>url.endsWith(':lookup')?{users:[{localId:'client',email:'changed@example.invalid'}]}:f(url,b)),{status:409});
+  assert.ok(!calls.some(c=>c.url.includes('sendOobCode')));
+});
+
+test('un seul gérant avec UID et adresse Google concordants',()=>{
+  try{
+    process.env.AUTOBOOK_MANAGER_UIDS='boss,other';
+    assert.throws(()=>authorize(account,'list'));
+    process.env.AUTOBOOK_MANAGER_UIDS='boss';
+    assert.throws(()=>authorize({...account,user:{...account.user,providerUserInfo:[]}},'list'));
+    process.env.AUTOBOOK_MANAGER_EMAIL='other@example.invalid';
+    assert.throws(()=>authorize(account,'list'));
+    delete process.env.AUTOBOOK_MANAGER_EMAIL;
+    assert.throws(()=>authorize(account,'list'));
+  } finally {
+    process.env.AUTOBOOK_MANAGER_UIDS='boss';
+    process.env.AUTOBOOK_MANAGER_EMAIL=email;
+  }
+});
