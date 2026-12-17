@@ -17,6 +17,15 @@ export function cleanSpecs(value:unknown):TechnicalSpecs {
 }
 
 // Only retain document fields the user can check. Never accept a car ID or a file URL from the model.
+export function invoicePlate(value:unknown){
+  if(typeof value!=='string')return '';
+  const plate=value.trim().toUpperCase().replace(/[ .‐‑–—-]/g,'');
+  return /^[A-Z0-9]{4,12}$/.test(plate) && /[0-9]/.test(plate) ? plate : '';
+}
+export function vehicleMatch(plate:unknown,expected:unknown) {
+  const a=invoicePlate(plate),b=invoicePlate(expected);
+  return !a||!b ? 'unknown' : a===b ? 'match' : 'different';
+}
 export function readScan(raw:Record<string,unknown>){
   if(!raw || !['maintenance','fuel'].includes(String(raw.type)))throw Error('Document non identifié');
   const service=raw.type==='maintenance';
@@ -26,6 +35,7 @@ export function readScan(raw:Record<string,unknown>){
   const km=number(raw.km);
   const decimal=(v:unknown)=>/^\d+(?:\.\d+)?$/.test(number(v))?number(v):'';
   return {
+    plate:invoicePlate(raw.plate),
     form:{title:text(raw.title).slice(0,199),date:typeof raw.date==='string'&&validDay(raw.date)?raw.date:'',
       km:/^\d+$/.test(km)?km:'',price:decimal(raw.price),volume:service?'':decimal(raw.volume)},
     type:service?'maintenance' as const:'fuel' as const,

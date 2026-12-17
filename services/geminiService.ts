@@ -11,7 +11,7 @@ export function releaseDocuments(){
 export class PhotoError extends Error {}
 
 // Read the JPEG frame header without buffering the whole camera file.
-async function jpegResize(blob: Blob): Promise<ImageBitmapOptions> {
+async function jpegResize(blob: Blob): Promise<ImageBitmapOptions & {sourceW?: number;sourceH?:number}> {
   if (blob.type !== 'image/jpeg') return {};
   const data = new DataView(await blob.slice(0, 256 * 1024).arrayBuffer());
   for (let p = 2; p + 9 < data.byteLength && data.getUint8(p) === 255;) {
@@ -24,7 +24,7 @@ async function jpegResize(blob: Blob): Promise<ImageBitmapOptions> {
       const h = data.getUint16(p+5), w = data.getUint16(p+7);
       if (w && h && Math.max(w,h)>1600) {
         // Specify only one dimension so that EXIF rotation never stretches the image.
-        return { resizeWidth: Math.min(1600, Math.min(w,h)), resizeQuality: 'high' };
+        return {sourceW:w,sourceH:h, resizeWidth: Math.min(1200, Math.min(w,h)), resizeQuality:'high'};
       }
       break;
     }
@@ -34,8 +34,24 @@ async function jpegResize(blob: Blob): Promise<ImageBitmapOptions> {
 }
 
 async function decodePhoto(blob: Blob, heic: boolean): Promise<HTMLImageElement | ImageBitmap> {
+  const {sourceW,sourceH,...resize}=await jpegResize(blob);
+  if (sourceW && sourceH) {
+    // Ask the browser for a downscaled frame directly instead of drawing a full sensor image.
+    const Decoder=(globalThis as any).ImageDecoder;
+    if (Decoder) {
+      const ratio=1200/Math.max(sourceW,sourceH);
+      let decoder,frame;
+      try {
+        decoder=new Decoder({type:blob.type,data:blob.stream(),
+          desiredWidth:Math.max(1,Math.round(sourceW*ratio)),desiredHeight:Math.max(1,Math.round(sourceH*ratio))});
+        frame=(await decoder.decode({frameIndex:0})).image;
+        return await createImageBitmap(frame);
+      } catch { /* Older Android versions use the bitmap decoder below. */ }
+      finally {frame?.close();decoder?.close();}
+    }
+  }
   if (typeof createImageBitmap === 'function') {
-    try { return await createImageBitmap(blob, { imageOrientation: 'from-image', ...await jpegResize(blob) }); }
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image', ...resize }); }
     catch { /* Some mobile browsers only decode via an image element. */ }
   }
   const url = URL.createObjectURL(blob);
@@ -49,10 +65,31 @@ async function decodePhoto(blob: Blob, heic: boolean): Promise<HTMLImageElement 
       img.src = url;
     });
     return img;
+  } catch(error) {
+    if (!heic || typeof Worker==='undefined') throw error;
+    const worker=new Worker(new URL('./heic.worker.ts',import.meta.url),{type:'module'});
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      return await new Promise<ImageBitmap>((resolve,reject)=>{
+        timer=setTimeout(()=>reject(error),25000);
+        worker.onmessage=e=>e.data instanceof ImageBitmap ? resolve(e.data) : reject(error);
+        worker.onerror=()=>reject(error);
+        worker.postMessage(blob);
+      });
+    } finally {clearTimeout(timer);worker.terminate();}
   } finally { URL.revokeObjectURL(url); }
 }
 
+const prepared = new WeakMap<File,string>();
+export async function vehiclePreview(file: File) {
+  const data=await processFile(file,'vehicle');
+  const copy=new File([base64ToBlob(data,'image/jpeg')],'vehicule.jpg',{type:'image/jpeg'});
+  prepared.set(copy,data);
+  return copy;
+}
+
 export const processFile = async (file: File, kind: 'document'|'vehicle'|'registration' = 'document'): Promise<string> => {
+  if (kind==='vehicle' && prepared.has(file)) return prepared.get(file)!;
   if (!file.size) throw new PhotoError('Photo vide. Téléchargez-la sur le téléphone puis réessayez.');
   if (file.size > 80000000) throw new PhotoError('Fichier de plus de 80 Mo. Utilisez « Prendre une photo » dans AutoBook.');
   try {

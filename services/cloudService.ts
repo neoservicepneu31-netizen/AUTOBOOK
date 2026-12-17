@@ -136,10 +136,12 @@ class CloudConnector {
     return CloudConnector.instance;
   }
 
-  private async resolveRole(account:FirebaseUser): Promise<'user'|'admin'> {
-    if(!account.emailVerified || (await account.getIdTokenResult()).signInProvider!=='google.com') return 'user';
-    try {return (await this.manager('session')).authorized===true?'admin':'user';}
-    catch {return 'user';}
+  // The selected screen is only an intent. Only the server grants access.
+  private async managerProfile(account:FirebaseUser):Promise<User> {
+    if(!account.emailVerified || (await account.getIdTokenResult()).signInProvider!=='google.com'
+      || auth.currentUser?.uid!==account.uid || (await this.manager('session')).authorized!==true)
+      throw new Error('Accès gérant refusé.');
+    return {id:account.uid,email:account.email||'',name:account.displayName||'Gérant',role:'admin'};
   }
 
   async verifyEmail(){
@@ -160,24 +162,21 @@ class CloudConnector {
   public async login(email: string, password: string): Promise<User> {
     if (!this.isConnected()) throw new Error("Cloud non connecté");
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, email, password);
+      const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
       const firebaseUser = userCredential.user;
       
       // Récupérer les infos additionnelles du profil dans Firestore
       const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
       if (userDoc.exists()) {
         const userData = userDoc.data() as User;
-        const role = await this.resolveRole(firebaseUser);
-        
-        // Si le rôle a changé (ex: promu admin via email), on synchronise
-        return { ...userData, id: firebaseUser.uid, role } as User;
+        return { ...userData, id: firebaseUser.uid, role:'user' } as User;
       } else {
         // Créer un profil par défaut si inexistant (cas rare)
         const newUser: User = {
           id: firebaseUser.uid,
           email: firebaseUser.email || email,
           name: firebaseUser.displayName || email.split('@')[0],
-          role: await this.resolveRole(firebaseUser),
+          role: 'user',
           createdAt: new Date().toISOString()
         };
         await this.syncUser({...newUser,role:'user',isValidated:false});
@@ -213,26 +212,26 @@ class CloudConnector {
     }
   }
 
-  public async loginWithGoogle(): Promise<User> {
+  public async loginWithGoogle(): Promise<User|null> {
     if (!this.isConnected()) throw new Error("Cloud non connecté");
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       const userCredential = await signInWithPopup(auth, provider);
+      // The session observer checks the manager once, without touching client profiles.
+      if(sessionStorage.getItem('ab-pro')==='1') return null;
       const firebaseUser = userCredential.user;
       
       const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
       if (userDoc.exists()) {
         const userData = userDoc.data() as User;
-        const role = await this.resolveRole(firebaseUser);
-        
-        return { ...userData, id: firebaseUser.uid, role } as User;
+        return { ...userData, id: firebaseUser.uid, role:'user' } as User;
       } else {
         const newUser: User = {
           id: firebaseUser.uid,
           email: firebaseUser.email || '',
           name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Utilisateur',
-          role: await this.resolveRole(firebaseUser),
+          role: 'user',
           createdAt: new Date().toISOString(),
           isValidated: false
         };
@@ -269,9 +268,10 @@ class CloudConnector {
     } catch { console.warn('Désabonnement non confirmé'); }
     if (!this.isConnected()) return;
     await signOut(auth);
+    sessionStorage.removeItem('ab-pro');
   }
 
-  public onAuthStateChanged(callback: (user: User | null) => void) {
+  public onAuthStateChanged(callback: (user: User | null, error?:string) => void) {
     if (!this.isConnected()) {
       callback(null);
       return () => {};
@@ -279,6 +279,18 @@ class CloudConnector {
     return onAuthStateChanged(auth, async (firebaseUser: FirebaseUser | null) => {
       if (firebaseUser) {
         try {
+          if(sessionStorage.getItem('ab-pro')==='1'){
+            try {
+              const manager=await this.managerProfile(firebaseUser);
+              if(auth.currentUser?.uid===firebaseUser.uid)callback(manager);
+            } catch {
+              if(auth.currentUser?.uid!==firebaseUser.uid)return;
+              await signOut(auth);
+              sessionStorage.removeItem('ab-pro');
+              callback(null,'Accès professionnel non confirmé. Ouvrez Accès professionnel avec le compte Google du gérant.');
+            }
+            return;
+          }
           if(!firebaseUser.emailVerified){
             callback({id:firebaseUser.uid,role:'user',name:'',email:firebaseUser.email||''});
             return;
@@ -287,20 +299,19 @@ class CloudConnector {
           if (auth.currentUser?.uid!==firebaseUser.uid) return;
           if (userDoc.exists()) {
             const userData = userDoc.data() as User;
-            const role = await this.resolveRole(firebaseUser);
-            if(role==='admin') await setPersistence(auth,browserSessionPersistence);
+            const role = 'user';
             if(auth.currentUser?.uid===firebaseUser.uid)callback({ ...userData, id: firebaseUser.uid, role } as User);
           } else {
             callback({
               id: firebaseUser.uid,
               email: firebaseUser.email || '',
               name: firebaseUser.displayName || '',
-              role: await this.resolveRole(firebaseUser)
+              role: 'user'
             } as User);
           }
         } catch (e) {
           console.error("Auth State Change Error:");
-          callback(null);
+          if(auth.currentUser?.uid===firebaseUser.uid)callback(null,"Profil indisponible. Vérifiez le réseau puis rechargez AutoBook.");
         }
       } else {
         callback(null);
@@ -352,8 +363,10 @@ class CloudConnector {
     return res.json();
   }
 
-  async prepareSession(remember: boolean) {
-    await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
+  async prepareSession(remember: boolean, pro=false) {
+    await setPersistence(auth, remember && !pro ? browserLocalPersistence : browserSessionPersistence);
+    if(pro)sessionStorage.setItem('ab-pro','1');
+    else sessionStorage.removeItem('ab-pro');
   }
 
   async resetPassword(email: string) {
