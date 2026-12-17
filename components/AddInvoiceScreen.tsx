@@ -62,6 +62,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
     } catch (error: any) {
       const message = error?.name==='TimeoutError'||error?.status===504
         ? 'Le délai de lecture est dépassé. Réessayez dans un instant.'
+        : error?.status===402 ? 'Limite mensuelle de lecture automatique atteinte. Vous pouvez conserver la photo et saisir les informations à la main.'
         : error?.status===429 ? 'Trop de scans en cours. Réessayez dans une minute.'
         : error?.status===422 ? 'Lecture incomplète. Reprenez la photo ou complétez les champs.'
         : [401,403].includes(error?.status) ? 'Vérifiez votre connexion au compte et votre adresse e-mail.'
