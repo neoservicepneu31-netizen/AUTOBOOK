@@ -114,7 +114,7 @@ async function analysis(payload:Record<string,string>){
   if(!token) throw new Error('Connexion requise');
   const res=await fetch('/api/analysis',{method:'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(45000),
     headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  if(!res.ok) throw new Error('Analyse non disponible');
+  if(!res.ok) throw Object.assign(new Error('Analyse non disponible'),{status:res.status});
   return res.json();
 }
 export const analyzeInvoiceImage=(data:string,mime:string)=>analysis({action:'invoice',data,mime:mime.includes('pdf')?'application/pdf':'image/jpeg'});
