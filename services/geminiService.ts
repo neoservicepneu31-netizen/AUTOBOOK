@@ -8,63 +8,84 @@ export function releaseDocuments(){
   documentUrls.clear();
 }
 
-export const processFile = (file: File): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    if(file.size>15000000 || !/^(application\/pdf|image\/(jpeg|png|webp|heic|heif))$/.test(file.type)) return reject(new Error('Format non accepté'));
-    const reader = new FileReader();
-    
-    reader.onload = (e) => {
-      const result = e.target?.result as string;
-      
-      // Si c'est un PDF, on renvoie le base64 tel quel
-      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-        if(!result.startsWith('data:application/pdf;base64,JVBERi')) return reject(new Error('PDF non valide'));
-        resolve(result);
-        return;
-      }
+export class PhotoError extends Error {}
 
-      // Si c'est une image, on la redimensionne pour alléger le transfert Cloud/IA
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_SIZE = 1200; // Augmenté pour une meilleure lecture IA sur mobile
-        let width = img.width;
-        let height = img.height;
-        
-        if (width > height && width > MAX_SIZE) {
-          height *= MAX_SIZE / width;
-          width = MAX_SIZE;
-        } else if (height > MAX_SIZE) {
-          width *= MAX_SIZE / height;
-          height = MAX_SIZE;
-        }
-        
-        canvas.width = width;
-        canvas.height = height;
+async function decodePhoto(blob: Blob, heic: boolean): Promise<HTMLImageElement | ImageBitmap> {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+    catch { /* Some mobile browsers only decode via an image element. */ }
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new PhotoError(heic
+        ? 'Ce téléphone ne lit pas cette photo HEIC. Dans la galerie, enregistrez une copie en JPEG ou choisissez une capture d’écran.'
+        : 'Photo illisible. Téléchargez-la sur le téléphone ou choisissez une copie JPEG.'));
+      img.src = url;
+    });
+    return img;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+export const processFile = async (file: File, kind: 'document'|'vehicle'|'registration' = 'document'): Promise<string> => {
+  if (!file.size) throw new PhotoError('Photo vide. Téléchargez-la sur le téléphone puis réessayez.');
+  if (file.size > 40000000) throw new PhotoError('Fichier de plus de 40 Mo. Choisissez une copie plus légère.');
+  try {
+    // Identify camera files by bytes, even when the gallery sends a missing or inaccurate MIME type.
+    const bytes = new Uint8Array(await file.slice(0, 40).arrayBuffer());
+    const header = String.fromCharCode(...bytes);
+    if (header.startsWith('%PDF-')) {
+      if (kind === 'vehicle') throw new PhotoError('Choisissez une photo du véhicule en JPEG ou PNG.');
+      if (file.size > 15000000) throw new PhotoError('PDF trop volumineux (15 Mo maximum).');
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reader.onabort = () => reject(new PhotoError('PDF illisible.'));
+        reader.readAsDataURL(file.slice(0, file.size, 'application/pdf'));
+      });
+    }
+    const brand = header.slice(4,12);
+    const mime = header.startsWith('\xff\xd8\xff') ? 'image/jpeg'
+      : header.startsWith('\x89PNG\r\n\x1a\n') ? 'image/png'
+      : header.startsWith('RIFF') && header.slice(8,12)==='WEBP' ? 'image/webp'
+      : /^ftyp(avi[fs])/.test(brand) ? 'image/avif'
+      : /^ftyp(heic|heix|hevc|hevx|mif1|msf1)/.test(brand) ? 'image/heic' : '';
+    if (!mime) throw new PhotoError('Format non reconnu. Choisissez une photo JPEG, PNG ou WebP.');
+    const img = await decodePhoto(file.slice(0,file.size,mime), mime==='image/heic');
+    const canvas = document.createElement('canvas');
+    try {
+      const w = 'naturalWidth' in img ? img.naturalWidth : img.width;
+      const h = 'naturalHeight' in img ? img.naturalHeight : img.height;
+      if (!w || !h) throw new PhotoError('Dimensions de photo invalides.');
+      // The five vehicle views and registration share one Firestore record.
+      const limit = kind === 'vehicle' ? 125000 : kind === 'registration' ? 300000 : 950000;
+      let scale = Math.min(1, 1200 / Math.max(w,h));
+      for (let i=0; i<7; i++) {
+        canvas.width = Math.max(1, Math.round(w*scale));
+        canvas.height = Math.max(1, Math.round(h*scale));
         const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, 0, 0, width, height);
-          // On réduit la qualité JPEG pour optimiser la bande passante sans perdre de lisibilité
-          resolve(canvas.toDataURL('image/jpeg', 0.7));
-        } else {
-          reject(new Error('Image non valide'));
-        }
-      };
-      img.onerror = () => {
-        console.error("Image loading failed");
-        reject(new Error('Image non valide'));
-      };
-      img.src = result;
-    };
-    
-    reader.onerror = (err) => {
-      console.error("FileReader error:", err);
-      reject(err);
-    };
-    reader.readAsDataURL(file);
-  });
+        if (!ctx) break;
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL('image/jpeg', i===0 ? 0.78 : 0.7);
+        if (!data.startsWith('data:image/jpeg;base64,/9j/')) break;
+        if (data.length <= limit) return data;
+        scale *= Math.min(0.9, Math.sqrt(limit/data.length));
+      }
+      throw new PhotoError('Photo trop complexe. Essayez une copie de résolution inférieure.');
+    } finally {
+      if ('close' in img) img.close();
+      else img.removeAttribute('src');
+      canvas.width = canvas.height = 0;
+    }
+  } catch (error) {
+    if (error instanceof PhotoError) throw error;
+    throw new PhotoError('Lecture impossible. Enregistrez la photo sur le téléphone puis sélectionnez-la à nouveau.');
+  }
 };
 
 export const base64ToBlob = (base64Data: string, contentType: string = ''): Blob => {
