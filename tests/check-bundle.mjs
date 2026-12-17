@@ -12,6 +12,10 @@ const other=project===test?live:test;
 const folder=process.argv[2]||'dist';
 const files=readdirSync(folder,{recursive:true}).filter(p=>/\.(?:js|html|map|json)$/.test(p));
 const content=files.map(p=>readFileSync(folder+'/'+p,'utf8')).join('\n');
+for (const name of ['API_KEY','BLOB_READ_WRITE_TOKEN','RESEND_API_KEY','CRON_SECRET','VAPID_PRIVATE_KEY']) {
+  const secret=process.env[name]?.trim();
+  if(secret && content.includes(secret)) throw Error('Publication bloquée. Secret serveur présent dans les fichiers web — '+name);
+}
 for(const key of ['projectId','authDomain','apiKey','appId']){
   assert.ok(project[key] && content.includes(project[key]),'Cible Firebase absente • '+key);
   assert.ok(!other[key] || !content.includes(other[key]),'Mélange de projets Firebase • '+key);

@@ -5,6 +5,12 @@ import {calculateMaintenanceStatus} from '../services/mechanicRules.ts';
 const specs={tireBrand:'Michelin',tireModel:'Primacy 4',tireDimensions:'195/55 R16 87V',oilViscosity:'5W-30',oilBrand:'Kennol',filterRefs:['Air A-55','Huile LS-932'],mechanicalParts:['4 plaquettes Brembo P 1001','2 disques']};
 const inv={id:'mixed',date:'2026-03-01',type:'maintenance',title:'Atelier',carId:'clio',price:300,km:24000,detectedSpecs:specs,operations:['tires','oilChange'],imageUrl:'attachment'};
 const day='2026-12-16';
+test('F-017 keeps quantities without repeating tyre and filter summaries',()=>{
+ const mechanicalParts=['2 pneus MICHELIN Primacy 4 195/55 R16 87V','1 filtre a huile PURFLUX LS932','1 filtre a air MANN-FILTER C 27030'];
+ const [row]=invoiceEvidence('clio',[{...inv,detectedSpecs:{...specs,mechanicalParts,filterRefs:['filtre à huile PURFLUX LS932','filtre a air MANN-FILTER C 27030','filtre a air MANN-FILTER C 27031']}}],day);
+ assert.deepEqual(row.parts,[...mechanicalParts,'filtre a air MANN-FILTER C 27031','Huile moteur · Kennol 5W-30']);
+ assert.ok(matchesEvidence('pneumatiques LS932',row));
+});
 const car={id:'clio',name:'Clio',initialKm:25300,firstRegistrationDate:'2024-01-02',fuelType:'essence'};
 test('mixed invoice feeds tyres, oil, health and parts from a single attachment',t=>{
  t.mock.timers.enable({apis:['Date'],now:Date.parse(day+'T11:00:00Z')});
