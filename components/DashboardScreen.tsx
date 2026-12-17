@@ -8,7 +8,7 @@ import {
   Plus, FileText, ArrowLeft, Sparkles, Gauge, Droplet, PhoneCall, X, Camera,
   Wrench, AlertCircle, Share2, ShieldCheck, ChevronRight, Activity, Info, Eye, Download, Maximize2, Loader2, Trash2, Layers, Search, History, CheckCircle2, AlertTriangle, ListChecks, Calendar, Scale, Image as ImageIcon, BellRing, Clock, ShieldAlert, CircleAlert, Shield, SearchCode, PackageSearch, TrendingUp, TrendingDown, Wallet, Medal, Target
 } from 'lucide-react';
-import { analyzeInsurance, safeBase64ToBlobUrl, base64ToRealBlobUrl, processFile } from '../services/geminiService';
+import { PhotoError, analyzeInsurance, safeBase64ToBlobUrl, base64ToRealBlobUrl, processFile } from '../services/geminiService';
 import { calculateMaintenanceStatus } from '../services/mechanicRules';
 import { cloud } from '../services/cloudService';
 
@@ -89,7 +89,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       const file = e.target.files[0];
       setIsUpdatingPhoto(angle);
       try {
-        const result = await processFile(file);
+        const result = await processFile(file, 'vehicle');
         
         // Création d'une copie profonde et sécurisée de l'objet photos
         const currentPhotos = { ...car.photos };
@@ -112,7 +112,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         await onUpdateCar(updatedCar);
       } catch (err) {
         console.error("[Dashboard] Erreur mise à jour photo:", err);
-        onNotify('error', 'Erreur', "Erreur lors de la mise à jour de la photo.");
+        onNotify('error', 'Erreur', err instanceof PhotoError ? err.message : 'Enregistrement impossible. Vérifiez la connexion et la taille du dossier.');
       } finally {
         setIsUpdatingPhoto(null);
         // Reset l'input pour permettre de reprendre la même photo si besoin
@@ -347,7 +347,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                     onChange={async (e) => {
                       if (e.target.files?.[0]) {
                         try {
-                          const result = await processFile(e.target.files[0]);
+                          const result = await processFile(e.target.files[0], 'registration');
                           await onUpdateCar({ ...car, grayCardUrl: result });
                           onNotify('success', 'Carte Grise', '✅ Carte grise enregistrée.');
                         } catch (err) {

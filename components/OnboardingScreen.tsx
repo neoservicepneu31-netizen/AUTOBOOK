@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { Car } from '../types';
 import { Camera, Car as CarIcon, Activity, Bike, Loader2, ScanLine, X } from 'lucide-react';
-import { processFile, safeBase64ToBlobUrl } from '../services/geminiService';
+import { PhotoError, processFile, safeBase64ToBlobUrl } from '../services/geminiService';
 
 interface OnboardingScreenProps {
   onSave: (car: Car) => void;
@@ -34,7 +34,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
       const file = e.target.files[0];
       setIsProcessing(true);
       try {
-        const result = await processFile(file);
+        const result = await processFile(file, type === 'grayCard' ? 'registration' : 'vehicle');
         if (type === 'grayCard') {
           setGrayCard(result);
         } else {
@@ -48,7 +48,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
         }
       } catch (err) { 
         console.error("[Onboarding] Erreur photo:", err);
-        onNotify('error', 'Erreur', "Erreur lors du traitement de la photo."); 
+        onNotify('error', 'Erreur', err instanceof PhotoError ? err.message : 'Impossible de lire la photo.'); 
       } finally { 
         setIsProcessing(false); 
       }
