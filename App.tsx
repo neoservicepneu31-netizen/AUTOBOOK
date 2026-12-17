@@ -32,6 +32,7 @@ const App: React.FC = () => {
   const [isDatabaseReady, setIsDatabaseReady] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [fromGarage,setFromGarage]=useState(false);
+  const [resumePhoto,setResumePhoto]=useState<string>();
   const [activeCarId, setActiveCarId] = useState<string | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ isOpen: boolean; carId: string | null }>({
     isOpen: false,
@@ -135,7 +136,8 @@ const App: React.FC = () => {
 
   useEffect(() => {
     let stopMessages: (()=>void) | null = null;
-    const unsubscribe = cloud.onAuthStateChanged(async (authenticatedUser) => {
+    const unsubscribe = cloud.onAuthStateChanged(async (authenticatedUser, issue) => {
+      if(issue)showNotification("error","Connexion",issue);
       ++loadVersion.current;setIsSyncing(false);setLoadError(false);stopMessages?.();releaseDocuments();
       setNoticesFor(null);setNotifications([]);setActiveCarId(null);setScreen(Screen.AUTH);setAllInvoices([]);setAllCars([]);
       if (authenticatedUser) {
@@ -237,9 +239,12 @@ const App: React.FC = () => {
 
   const handleSaveInvoice = async (inv: Invoice) => {
     if (!cloud.isConnected()) throw new Error("Connexion requise");
+    if(!user || cloud.getAuth()?.currentUser?.uid!==user.id ||
+      !allCars.some(c=>c.id===inv.carId && c.ownerId===user.id))throw Error('Véhicule indisponible');
     const cached = await archiveInvoice(inv, db.invoices,
       cloud.isConnected() ? item => cloud.syncInvoice(item) : undefined);
     if(cloud.getAuth()?.currentUser?.uid!==user?.id) return;
+    setActiveCarId(inv.carId);
     const uniqueInvoices = upsertInvoice(inv, allInvoices);
     setAllInvoices(previous => upsertInvoice(inv, previous));
     setScreen(Screen.INVOICES_LIST);
@@ -294,6 +299,23 @@ const App: React.FC = () => {
     setScreen(Screen.AUTH);
   };
 
+  useEffect(()=>{
+    if (screen!==Screen.GARAGE || isSyncing || loadError || !user || !isDatabaseReady) return;
+    setResumePhoto(undefined);
+    try {
+      const key='ab-photo-return';
+      const pending=JSON.parse(sessionStorage.getItem(key)||'null');
+      if(!pending) return;
+      sessionStorage.removeItem(key);
+      if (pending.uid!==user.id || Date.now()-pending.time>300000 ||
+          !['front','back','left','right','engine','damage'].includes(pending.angle) ||
+          !allCars.some(c=>c.id===pending.car && c.ownerId===user.id)) return;
+      setActiveCarId(pending.car);
+      setResumePhoto(pending.angle);
+      setScreen(Screen.DASHBOARD);
+      showNotification('info','Import interrompu','Vérifiez la photo puis réessayez avec « Fichiers du téléphone » si nécessaire.');
+    } catch { /* No persistent document or credentials are stored. */ }
+  },[user?.id,screen,allCars,isDatabaseReady,isSyncing,loadError]);
   const [verification,setVerification]=useState('');
   if(user && loadError) return <main className="p-8 max-w-md mx-auto text-white">
     <h1 className="text-xl font-bold">Garage indisponible</h1>
@@ -341,9 +363,9 @@ const App: React.FC = () => {
              back={()=>setScreen(screen===Screen.SELL_CAR?Screen.DASHBOARD:Screen.GARAGE)} done={transferDone}/>)}
          {screen === Screen.GARAGE && <GarageScreen syncWarning={pushWarningFor===user?.id} user={user!} cars={allCars} invoices={allInvoices} onSelectCar={(id) => { setFromGarage(false); setActiveCarId(id); setScreen(Screen.DASHBOARD); }} onViewInvoices={(id) => { setFromGarage(true); setActiveCarId(id); setScreen(Screen.INVOICES_LIST); }} onAddCar={() => setScreen(Screen.ONBOARDING)} onLogout={handleLogout} pendingCount={received.length} onBuyCar={()=>setScreen(Screen.BUY_CAR)} onRefresh={() => loadAllData(user!)} onDeleteCar={handleDeleteCar} onNotify={showNotification} />}
          {screen === Screen.ADMIN_DASHBOARD && user?.role==='admin' && <AdminDashboardScreen key={user.id} currentUser={user} onLogout={handleLogout} onNotify={showNotification} />}
-         {screen === Screen.DASHBOARD && activeCarId && <DashboardScreen user={user!} car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} notifications={notifications} aiStatus={{status:'neutral', message:''}} onBackToGarage={() => setScreen(Screen.GARAGE)} onAddInvoice={() => setScreen(Screen.ADD_INVOICE)} onSellCar={()=>setScreen(Screen.SELL_CAR)} onBuyCar={() => {}} onAssistance={() => setScreen(Screen.ASSISTANCE)} onDeleteCar={() => handleDeleteCar(activeCarId)} onUpdateSpecs={() => {}} onUpdateCar={handleSaveCar} onDeleteInvoice={handleDeleteInvoice} onNotify={showNotification} />}
+         {screen === Screen.DASHBOARD && activeCarId && <DashboardScreen resumePhoto={resumePhoto} user={user!} car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} notifications={notifications} aiStatus={{status:'neutral', message:''}} onBackToGarage={() => setScreen(Screen.GARAGE)} onAddInvoice={() => setScreen(Screen.ADD_INVOICE)} onSellCar={()=>setScreen(Screen.SELL_CAR)} onBuyCar={() => {}} onAssistance={() => setScreen(Screen.ASSISTANCE)} onDeleteCar={() => handleDeleteCar(activeCarId)} onUpdateSpecs={() => {}} onUpdateCar={handleSaveCar} onDeleteInvoice={handleDeleteInvoice} onNotify={showNotification} />}
          {screen === Screen.ONBOARDING && <OnboardingScreen onSave={async (c) => { await handleSaveCar({...c, ownerId: user!.id}); if(cloud.getAuth()?.currentUser?.uid===user?.id) setScreen(Screen.GARAGE); }} onCancel={() => setScreen(Screen.GARAGE)} onNotify={showNotification} />}
-         {screen === Screen.ADD_INVOICE && <AddInvoiceScreen carId={activeCarId!} onSave={handleSaveInvoice} onCancel={() => setScreen(Screen.DASHBOARD)} />}
+         {screen === Screen.ADD_INVOICE && <AddInvoiceScreen cars={allCars.filter(c=>c.ownerId===user!.id)} carId={activeCarId!} onSave={handleSaveInvoice} onCancel={() => setScreen(Screen.DASHBOARD)} />}
          {screen === Screen.INVOICES_LIST && activeCarId && <InvoicesListScreen car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} onBack={() => setScreen(fromGarage?Screen.GARAGE:Screen.DASHBOARD)} onAdd={() => setScreen(Screen.ADD_INVOICE)} onDelete={handleDeleteInvoice} />}
          {screen === Screen.ASSISTANCE && <AssistanceScreen onBack={() => setScreen(Screen.DASHBOARD)} canUseAssistance={true} onRequireAccess={() => {}} onNotify={showNotification} />}
         </div>
