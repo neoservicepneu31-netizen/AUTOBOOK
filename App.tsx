@@ -37,6 +37,7 @@ const App: React.FC = () => {
     isOpen: false,
     carId: null
   });
+  const [noticesFor,setNoticesFor]=useState<string|null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [notification, setNotification] = useState<{ isOpen: boolean; type: NotificationType; title: string; message: string }>({
     isOpen: false,
@@ -50,10 +51,10 @@ const App: React.FC = () => {
   };
 
   useEffect(()=>{
-    if (!user || !cloud.getAuth()?.currentUser?.emailVerified || loadError || isSyncing || !isDatabaseReady || user.role==='admin' || !cloud.isConnected()) return;
+    if (!user || noticesFor!==user.id || !cloud.getAuth()?.currentUser?.emailVerified || loadError || isSyncing || !isDatabaseReady || user.role==='admin' || !cloud.isConnected()) return;
     let cancelled=false;
     const sync=async()=>{
-      const plan=pushPlan(allCars.filter(c=>c.ownerId===user.id),allInvoices);
+      const plan=pushPlan(allCars.filter(c=>c.ownerId===user.id),allInvoices,notifications);
       try {
         const status=await cloud.pushRequest('status',null);
         if (!cancelled && status.subscribed) await cloud.pushRequest('sync',null,plan);
@@ -65,7 +66,19 @@ const App: React.FC = () => {
     };
     const timer=setTimeout(sync,750);
     return ()=>{cancelled=true;clearTimeout(timer);};
-  },[user?.id,isSyncing,isDatabaseReady,allCars,allInvoices,loadError]);
+  },[user?.id,isSyncing,isDatabaseReady,allCars,allInvoices,loadError,notifications,noticesFor]);
+
+  useEffect(()=>{
+    const open=(event:MessageEvent)=>{
+      if(event.data?.type!=='AUTOBOOK_OPEN_REMINDERS' || user?.role==='admin')return;
+      if ([Screen.GARAGE,Screen.AUTH,Screen.DASHBOARD].includes(screen)) {
+        location.hash='rappels';
+        if(screen===Screen.DASHBOARD)setScreen(Screen.GARAGE);
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message',open);
+    return ()=>navigator.serviceWorker?.removeEventListener('message',open);
+  },[screen,user?.role]);
 
   const performHealthChecks = useCallback((cars: Car[], invoices: Invoice[], email: string, userId: string, existingNotifications: AppNotification[] = []) => {
     cars.forEach(car => {
@@ -124,7 +137,7 @@ const App: React.FC = () => {
     let stopMessages: (()=>void) | null = null;
     const unsubscribe = cloud.onAuthStateChanged(async (authenticatedUser) => {
       ++loadVersion.current;setIsSyncing(false);setLoadError(false);stopMessages?.();releaseDocuments();
-      setNotifications([]);setActiveCarId(null);setScreen(Screen.AUTH);setAllInvoices([]);setAllCars([]);
+      setNoticesFor(null);setNotifications([]);setActiveCarId(null);setScreen(Screen.AUTH);setAllInvoices([]);setAllCars([]);
       if (authenticatedUser) {
         if(cloud.getAuth()?.currentUser?.uid!==authenticatedUser.id) return;
         setUser(authenticatedUser);
@@ -143,7 +156,7 @@ const App: React.FC = () => {
         // Listen to notifications
         if(cloud.getAuth()?.currentUser?.uid !== authenticatedUser.id) return;
         if(authenticatedUser.role!=='admin') stopMessages = cloud.listenToUserNotifications(authenticatedUser.id, (notifs) => {
-          if(cloud.getAuth()?.currentUser?.uid===authenticatedUser.id)setNotifications(notifs);
+          if(cloud.getAuth()?.currentUser?.uid===authenticatedUser.id){setNotifications(notifs);setNoticesFor(authenticatedUser.id);}
         });
         
         // Ne change l'écran que si on est sur l'écran d'auth

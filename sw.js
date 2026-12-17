@@ -27,9 +27,10 @@ self.addEventListener('notificationclick', (event) => {
             client = clientList[i];
           }
         }
+        client.postMessage({type:'AUTOBOOK_OPEN_REMINDERS'});
         return client.focus();
       }
-      return clients.openWindow('./');
+      return clients.openWindow('./#rappels');
     })
   );
 });
