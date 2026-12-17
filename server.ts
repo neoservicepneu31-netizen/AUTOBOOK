@@ -1,17 +1,30 @@
+import push from './api/push.js';
+import transfer from './api/transfer.js';
 import express from "express";
-import cors from "cors";
-import { Resend } from "resend";
+
+import manager from './api/manager.js';
+import analysis from './api/analysis.js';
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import process from "process";
 
 async function startServer() {
   console.log("Starting AutoBook Server v1.1...");
+  if (process.env.VERCEL_ENV === 'production') throw new Error('Serveur local réservé à la recette');
   const app = express();
+  app.disable('x-powered-by');
   const PORT = 3000;
   
-  app.use(cors());
-  app.use(express.json());
+
+  app.use((req,res,next)=>{
+    if (!['localhost','127.0.0.1'].includes(req.hostname) ||
+        (req.headers.origin && !['http://localhost:3000','http://127.0.0.1:3000'].includes(req.headers.origin))) {
+      res.sendStatus(403);
+      return;
+    }
+    next();
+  });
+  app.use(express.json({limit:'4mb'}));
 
   // Health check
   app.get("/api/health", (req, res) => {
@@ -28,69 +41,10 @@ async function startServer() {
     next();
   });
 
-  // API Route for sending emails
-  app.post(["/api/send-email", "/api/send-email/"], async (req, res) => {
-    console.log("Incoming POST request to /api/send-email");
-    console.log("Body:", JSON.stringify(req.body));
-    const { to, subject, html, text } = req.body;
-
-    if (!to) {
-      return res.status(400).json({ success: false, message: "Destinataire (to) manquant." });
-    }
-
-    if (!process.env.RESEND_API_KEY) {
-      console.error("RESEND_API_KEY is missing in environment variables.");
-      return res.status(500).json({ 
-        success: false, 
-        message: "Le service d'e-mail n'est pas configuré (RESEND_API_KEY manquante)." 
-      });
-    }
-
-    try {
-      const resend = new Resend(process.env.RESEND_API_KEY);
-      const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
-      
-      // Ensure 'from' follows the required format: 'Name <email@example.com>' or 'email@example.com'
-      let from = fromEmail;
-      if (fromEmail === "onboarding@resend.dev") {
-        from = "onboarding@resend.dev";
-      } else if (!fromEmail.includes("<") && fromEmail.includes("@")) {
-        from = `AutoBook <${fromEmail}>`;
-      } else if (fromEmail.includes("<") && fromEmail.includes(">")) {
-        // Already in 'Name <email@example.com>' format
-        from = fromEmail;
-      }
-      
-      const { data, error } = await resend.emails.send({
-        from: from,
-        to: [to],
-        subject: subject,
-        html: html || `<p>${text}</p>`,
-        text: text,
-      });
-
-      if (error) {
-        console.error("Resend Error Details:", JSON.stringify(error, null, 2));
-        
-        let userMessage = error.message || "Erreur lors de l'envoi de l'e-mail.";
-        
-        // Check for common Resend testing restrictions in the whole error object
-        const errorString = JSON.stringify(error).toLowerCase();
-        if (errorString.includes("testing emails") || errorString.includes("own email address") || errorString.includes("verify a domain")) {
-          userMessage = "Mode Test Resend : Vous ne pouvez envoyer des mails qu'à votre propre adresse (neoservicepneu31@gmail.com). Pour envoyer à d'autres clients, vous devez valider votre domaine sur resend.com/domains.";
-        } else if (error.name === 'validation_error') {
-          userMessage = `Erreur de validation Resend : ${error.message || "Vérifiez les adresses e-mail."}`;
-        }
-        
-        return res.status(400).json({ success: false, message: userMessage, error });
-      }
-
-      res.json({ success: true, data });
-    } catch (err: any) {
-      console.error("Server Error:", err);
-      res.status(500).json({ success: false, message: err.message });
-    }
-  });
+  app.post('/api/push',push);
+  app.post('/api/manager',manager);
+  app.post('/api/transfer',transfer);
+  app.post('/api/analysis',analysis);
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
@@ -118,15 +72,10 @@ async function startServer() {
 
   // Global error handler
   app.use((err: any, req: any, res: any, next: any) => {
-    console.error("Global Error Handler:", err);
-    res.status(err.status || 500).json({
-      success: false,
-      message: err.message || "Une erreur interne est survenue sur le serveur.",
-      error: process.env.NODE_ENV === 'production' ? {} : err
-    });
+    res.status(err.status === 413 ? 413 : 400).json({success:false,message:"Requête refusée."});
   });
 
-  app.listen(PORT, "0.0.0.0", () => {
+  app.listen(PORT, "127.0.0.1", () => {
     console.log(`Server running on http://localhost:${PORT}`);
   });
 }

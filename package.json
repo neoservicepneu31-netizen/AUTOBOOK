@@ -5,30 +5,41 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build": "vite build && node tests/check-bundle.mjs",
     "start": "tsx server.ts",
     "preview": "vite preview",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.*"
   },
   "dependencies": {
     "@google/genai": "^1.30.0",
     "@vercel/blob": "^2.9.0",
-    "cors": "^2.8.6",
+    "@vercel/oidc": "3.8.10",
     "express": "^5.2.1",
     "firebase": "^12.7.0",
+    "google-auth-library": "10.6.2",
     "lucide-react": "^0.554.0",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
-    "resend": "^6.9.4",
     "tsx": "^4.21.0",
     "web-push": "^4.0.0"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.1.2",
+    "autoprefixer": "^10.4.21",
+    "postcss": "^8.5.10",
+    "tailwindcss": "^3.4.17",
     "typescript": "~5.8.2",
     "vite": "^6.2.0"
+  },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "^1.14.0"
+    },
+    "@vercel/cli-config": {
+      "zod": "^4.6.6"
+    }
   }
 }

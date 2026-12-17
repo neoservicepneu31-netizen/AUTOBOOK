@@ -42,6 +42,9 @@ export interface User {
 
 export interface TechnicalSpecs {
   tireDimensions?: string;
+  tireBrand?: string;
+  tireModel?: string;
+  oilBrand?: string;
   tirePressureFront?: string;
   tirePressureRear?: string;
   oilViscosity?: string;

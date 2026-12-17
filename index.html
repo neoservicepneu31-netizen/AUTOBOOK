@@ -15,54 +15,6 @@
     <link rel="icon" type="image/png" href="https://cdn-icons-png.flaticon.com/512/3202/3202926.png" />
     
     <title>AUTOBOOK</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-      window.onunhandledrejection = function(event) {
-        if (event.reason && event.reason.message && (event.reason.message.includes('WebSocket') || event.reason.message.includes('vite'))) {
-          event.preventDefault();
-          return;
-        }
-      };
-
-      window.onerror = function(message, source, lineno, colno, error) {
-        const root = document.getElementById('root');
-        if (root && root.innerHTML.trim() === '') {
-          document.body.innerHTML = `
-            <div style="background:#121212; color:white; padding:20px; font-family:sans-serif; height:100vh; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center;">
-              <h1 style="color:#E63946; font-size:24px; margin-bottom:10px;">⚠️ Oups ! Erreur Technique</h1>
-              <p style="color:#aaa; font-size:14px; margin-bottom:20px;">L'application a rencontré un problème critique.</p>
-              <div style="background:#000; padding:10px; border-radius:5px; color:#f88; font-family:monospace; font-size:12px; max-width:90%; overflow:auto;">
-                ${message}
-              </div>
-              <button onclick="window.location.reload()" style="margin-top:20px; padding:10px 20px; background:#E63946; border:none; color:white; border-radius:5px; font-weight:bold; cursor:pointer;">Relancer l'application</button>
-            </div>
-          `;
-        }
-      };
-
-      tailwind.config = {
-        theme: {
-          extend: {
-            colors: {
-              nsp: {
-                bg: '#121212',
-                card: '#1E1E1E',
-                primary: '#E63946',
-                text: '#FFFFFF',
-                sub: '#AAAAAA',
-                success: '#2A9D8F',
-                warning: '#E9C46A',
-                input: '#2C2C2C',
-                border: '#333333'
-              }
-            },
-            fontFamily: {
-              sans: ['Inter', 'sans-serif'],
-            }
-          }
-        }
-      }
-    </script>
 </head>
   <body class="bg-nsp-bg text-nsp-text antialiased selection:bg-nsp-primary selection:text-white overscroll-none">
     <div id="root"></div>

@@ -1,3 +1,5 @@
+import {TransferScreen,type Offer} from './components/TransferScreen';
+import {releaseDocuments} from './services/geminiService';
 import { pushPlan } from './services/prevention.js';
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -10,8 +12,6 @@ import { AddInvoiceScreen } from './components/AddInvoiceScreen';
 import { AssistanceScreen } from './components/AssistanceScreen';
 import { AdminDashboardScreen } from './components/AdminDashboardScreen';
 import { InvoicesListScreen } from './components/InvoicesListScreen';
-import { SellCarScreen } from './components/SellCarScreen';
-import { BuyCarScreen } from './components/BuyCarScreen';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { NotificationModal, NotificationType } from './components/NotificationModal';
 import { db } from './services/storageService'; 
@@ -22,13 +22,16 @@ import { checkVehicleHealthAndNotify } from './services/notificationService';
 import { Cloud, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 
 const App: React.FC = () => {
+  const [loadError,setLoadError]=useState(false);
   const [screen, setScreen] = useState<Screen>(Screen.AUTH);
   const [user, setUser] = useState<User | null>(null);
-  const [allUsers, setAllUsers] = useState<User[]>([]);
+  const [pushWarningFor,setPushWarningFor]=useState<string|null>(null);
+
   const [allCars, setAllCars] = useState<Car[]>([]);
   const [allInvoices, setAllInvoices] = useState<Invoice[]>([]);
   const [isDatabaseReady, setIsDatabaseReady] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [fromGarage,setFromGarage]=useState(false);
   const [activeCarId, setActiveCarId] = useState<string | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ isOpen: boolean; carId: string | null }>({
     isOpen: false,
@@ -47,21 +50,22 @@ const App: React.FC = () => {
   };
 
   useEffect(()=>{
-    if (!user || isSyncing || !isDatabaseReady || user.role==='admin' || !cloud.isConnected()) return;
+    if (!user || !cloud.getAuth()?.currentUser?.emailVerified || loadError || isSyncing || !isDatabaseReady || user.role==='admin' || !cloud.isConnected()) return;
     let cancelled=false;
     const sync=async()=>{
       const plan=pushPlan(allCars.filter(c=>c.ownerId===user.id),allInvoices);
       try {
         const status=await cloud.pushRequest('status',null);
         if (!cancelled && status.subscribed) await cloud.pushRequest('sync',null,plan);
+        if (!cancelled) setPushWarningFor(null);
       }
       catch {
-        if (!cancelled) showNotification('info','Rappels à vérifier','Synchronisation des échéances non confirmée. Actualisez le garage pour réessayer.');
+        if (!cancelled) setPushWarningFor(user.id);
       }
     };
     const timer=setTimeout(sync,750);
     return ()=>{cancelled=true;clearTimeout(timer);};
-  },[user?.id,isSyncing,isDatabaseReady,allCars,allInvoices]);
+  },[user?.id,isSyncing,isDatabaseReady,allCars,allInvoices,loadError]);
 
   const performHealthChecks = useCallback((cars: Car[], invoices: Invoice[], email: string, userId: string, existingNotifications: AppNotification[] = []) => {
     cars.forEach(car => {
@@ -70,57 +74,18 @@ const App: React.FC = () => {
     });
   }, []);
 
+  const loadVersion=React.useRef(0);
   const loadAllData = useCallback(async (targetUser: User) => {
+    const version=++loadVersion.current;
+    setLoadError(false);
     setIsSyncing(true);
     try {
-      // 1. Chargement LOCAL immédiat (Source de vérité de secours)
-      const localUsers = db.users.getAll();
-      const localCars = db.cars.getAll();
-      const localInvoices = db.invoices.getAll();
-
       if (targetUser.role === 'admin') {
-        setAllUsers(localUsers);
-        setAllCars(localCars);
-        setAllInvoices(localInvoices);
-        
-        // On permet l'affichage immédiat des données locales
-        setIsDatabaseReady(true);
-
-        if (cloud.isConnected()) {
-          const [remoteUsers, remoteCars, remoteInvoices] = await Promise.all([
-            cloud.fetchAllUsers(),
-            cloud.fetchAllCars(),
-            cloud.fetchAllInvoices()
-          ]);
-          
-          // FUSION INTELLIGENTE : On garde le local ET on ajoute le distant
-          // En utilisant Map pour éviter les doublons par ID
-          const mergedUsersMap = new Map<string, User>();
-          localUsers.forEach(u => mergedUsersMap.set(u.id, u));
-          
-          remoteUsers.forEach(remote => {
-            const local = mergedUsersMap.get(remote.id);
-            if (local) {
-              mergedUsersMap.set(remote.id, { 
-                ...local, 
-                ...remote
-              });
-            } else {
-              mergedUsersMap.set(remote.id, remote);
-            }
-          });
-          
-          const merged = Array.from(mergedUsersMap.values());
-          setAllUsers(merged);
-          db.users.saveAll(merged);
-          
-          setAllCars(remoteCars);
-          db.cars.saveAll(remoteCars); // On remplace par le cloud (source de vérité)
-          
-          setAllInvoices(remoteInvoices);
-          db.invoices.saveAll(remoteInvoices);
-        }
+        // La console gère ses propres données, sans les mélanger au garage personnel.
+        setAllCars([]); setAllInvoices([]);
       } else {
+        const localCars = db.cars.getAll();
+        const localInvoices = db.invoices.getAll();
         // Mode Utilisateur : On filtre pour lui
         const myLocalCars = localCars.filter(c => c.ownerId === targetUser.id);
         const myLocalInvoices = localInvoices.filter(inv => myLocalCars.some(c => c.id === inv.carId));
@@ -139,6 +104,7 @@ const App: React.FC = () => {
             remoteInvoices = [...remoteInvoices, ...invs];
           }
 
+          if(version!==loadVersion.current || cloud.getAuth()?.currentUser?.uid !== targetUser.id) return;
           // On remplace le local par le distant pour cet utilisateur précis
           setAllCars(remoteCars);
           db.cars.saveAll([...localCars.filter(c => c.ownerId !== targetUser.id), ...remoteCars]);
@@ -148,17 +114,22 @@ const App: React.FC = () => {
         }
       }
     } catch (e) {
-      console.error("Critical Sync Error", e);
+      if(version===loadVersion.current)setLoadError(true);
     } finally {
-      setIsSyncing(false);
-      setIsDatabaseReady(true);
+      if(version===loadVersion.current){setIsSyncing(false);setIsDatabaseReady(true);}
     }
   }, []);
 
   useEffect(() => {
+    let stopMessages: (()=>void) | null = null;
     const unsubscribe = cloud.onAuthStateChanged(async (authenticatedUser) => {
+      ++loadVersion.current;setIsSyncing(false);setLoadError(false);stopMessages?.();releaseDocuments();
+      setNotifications([]);setActiveCarId(null);setScreen(Screen.AUTH);setAllInvoices([]);setAllCars([]);
       if (authenticatedUser) {
+        if(cloud.getAuth()?.currentUser?.uid!==authenticatedUser.id) return;
         setUser(authenticatedUser);
+        if(!cloud.getAuth().currentUser.emailVerified){setIsDatabaseReady(true);return;}
+        setIsDatabaseReady(false);
         db.session.set(authenticatedUser.id);
         db.users.addOne(authenticatedUser);
         
@@ -170,8 +141,9 @@ const App: React.FC = () => {
         await loadAllData(authenticatedUser);
         
         // Listen to notifications
-        cloud.listenToUserNotifications(authenticatedUser.id, (notifs) => {
-          setNotifications(notifs);
+        if(cloud.getAuth()?.currentUser?.uid !== authenticatedUser.id) return;
+        if(authenticatedUser.role!=='admin') stopMessages = cloud.listenToUserNotifications(authenticatedUser.id, (notifs) => {
+          if(cloud.getAuth()?.currentUser?.uid===authenticatedUser.id)setNotifications(notifs);
         });
         
         // Ne change l'écran que si on est sur l'écran d'auth
@@ -191,7 +163,7 @@ const App: React.FC = () => {
       setIsDatabaseReady(true);
     });
 
-    return () => unsubscribe();
+    return () => {stopMessages?.(); unsubscribe();};
   }, [loadAllData]);
 
   const handleLogin = async (loggedInUser: User) => {
@@ -204,46 +176,17 @@ const App: React.FC = () => {
       localStorage.removeItem('AUTOBOOK_REMEMBER_ME');
       localStorage.removeItem('AUTOBOOK_LAST_KNOWN_EMAIL');
     }
-    setUser(loggedInUser);
-  };
-
-  const handleUpdateUser = async (updatedUser: User) => {
-    setAllUsers(prev => prev.map(u => u.id === updatedUser.id ? updatedUser : u));
-    db.users.addOne(updatedUser);
-    if (cloud.isConnected()) await cloud.syncUser(updatedUser);
-  };
-
-  const handleDeleteUser = async (userId: string) => {
-    setIsSyncing(true);
-    try {
-      if (cloud.isConnected()) {
-        const userCars = allCars.filter(c => c.ownerId === userId);
-        for (const car of userCars) {
-          const carInvoices = allInvoices.filter(i => i.carId === car.id);
-          for (const inv of carInvoices) {
-            await cloud.deleteInvoice(inv.id);
-          }
-          await cloud.deleteCar(car.id);
-        }
-        await cloud.deleteUser(userId);
-      }
-      const updatedLocalUsers = db.users.getAll().filter(u => u.id !== userId);
-      db.users.saveAll(updatedLocalUsers);
-      setAllUsers(updatedLocalUsers);
-    } catch (e) {
-      console.error("Suppression error", e);
-    } finally {
-      setIsSyncing(false);
-    }
+    // La session est établie exclusivement par l’observateur Firebase.
   };
 
   const handleSaveCar = async (car: Car) => {
     const updatedCars = [...allCars.filter(c => c.id !== car.id), car];
     // Ensure uniqueness by ID
     const uniqueCars = Array.from(new Map(updatedCars.map(c => [c.id, c])).values());
+    await withDeadline(cloud.syncCar(car));
+    if(cloud.getAuth()?.currentUser?.uid!==car.ownerId) return;
     setAllCars(uniqueCars);
     db.cars.saveAll(uniqueCars);
-    if (cloud.isConnected()) await cloud.syncCar(car);
     if (user) performHealthChecks(uniqueCars, allInvoices, user.email, user.id, notifications);
   };
 
@@ -258,15 +201,7 @@ const App: React.FC = () => {
     setIsSyncing(true);
     setDeleteConfirmation({ isOpen: false, carId: null });
     try {
-      // 1. Supprimer les factures associées
-      const carInvoices = allInvoices.filter(i => i.carId === carId);
-      for (const inv of carInvoices) {
-        if (cloud.isConnected()) await cloud.deleteInvoice(inv.id);
-      }
-      
-      // 2. Supprimer le véhicule
-      if (cloud.isConnected()) await cloud.deleteCar(carId);
-      
+      await cloud.removeCarAndInvoices(carId);
       // 3. Mise à jour locale
       const updatedCars = allCars.filter(c => c.id !== carId);
       const updatedInvoices = allInvoices.filter(i => i.carId !== carId);
@@ -281,97 +216,59 @@ const App: React.FC = () => {
       setScreen(Screen.GARAGE);
     } catch (e) {
       console.error("Delete car error", e);
-      // On pourrait ajouter un toast ici
+      showNotification('error','Suppression non confirmée','Actualisez votre garage avant de réessayer.');
     } finally {
       setIsSyncing(false);
     }
   };
 
-  const handleSaveInvoice = async (inv: Invoice, specs?: TechnicalSpecs) => {
+  const handleSaveInvoice = async (inv: Invoice) => {
+    if (!cloud.isConnected()) throw new Error("Connexion requise");
     const cached = await archiveInvoice(inv, db.invoices,
       cloud.isConnected() ? item => cloud.syncInvoice(item) : undefined);
+    if(cloud.getAuth()?.currentUser?.uid!==user?.id) return;
     const uniqueInvoices = upsertInvoice(inv, allInvoices);
     setAllInvoices(previous => upsertInvoice(inv, previous));
     setScreen(Screen.INVOICES_LIST);
     if (!cached) showNotification('info', 'Facture enregistrée en ligne',
       'Le stockage de cet appareil est plein. Une connexion sera nécessaire pour revoir la facture.');
-    let cars = allCars;
-    if (specs && activeCarId) {
-      const car = allCars.find(c => c.id === activeCarId);
-      if (car) {
-        const updatedCar = { ...car, specs: { ...(car.specs || {}), ...specs } };
-        cars = allCars.map(c => c.id === updatedCar.id ? updatedCar : c);
-        setAllCars(cars);
-        db.cars.saveAll(db.cars.getAll().map(c => c.id === updatedCar.id ? updatedCar : c));
-        if (cloud.isConnected()) {
-          void withDeadline(cloud.syncCar(updatedCar)).catch(() =>
-            showNotification('info', 'Facture enregistrée', 'Synchronisation du véhicule non confirmée.'));
-        }
-      }
-    }
-    if (user) performHealthChecks(cars, uniqueInvoices, user.email, user.id, notifications);
+    if (user) performHealthChecks(allCars, uniqueInvoices, user.email, user.id, notifications);
   };
 
   const handleDeleteInvoice = async (invoiceId: string) => {
-    const updated = allInvoices.filter(i => i.id !== invoiceId);
-    setAllInvoices(updated);
-    db.invoices.saveAll(updated);
-    if (cloud.isConnected()) {
-      cloud.deleteInvoice(invoiceId).catch(err => console.error(err));
-    }
+    try {
+      await cloud.deleteInvoice(invoiceId);
+      setAllInvoices(prev=>prev.filter(i=>i.id!==invoiceId));
+      db.invoices.saveAll(db.invoices.getAll().filter(i=>i.id!==invoiceId));
+    } catch {showNotification('error','Facture','Suppression non confirmée.');}
   };
 
-  // Fix for error in file App.tsx on line 234: Cannot find name 'handleTransferComplete'.
-  const handleTransferComplete = async (buyerEmail: string) => {
-    if (!activeCarId) return;
-    setIsSyncing(true);
-    try {
-      const updatedCars = allCars.filter(c => c.id !== activeCarId);
-      setAllCars(updatedCars);
-      db.cars.saveAll(updatedCars);
-
-      const updatedInvoices = allInvoices.filter(inv => inv.carId !== activeCarId);
-      setAllInvoices(updatedInvoices);
-      db.invoices.saveAll(updatedInvoices);
-
-      if (cloud.isConnected()) {
-        await cloud.deleteCar(activeCarId);
-      }
-    } catch (e) {
-      console.error("Transfer error", e);
-    } finally {
-      setIsSyncing(false);
-      setActiveCarId(null);
-      setScreen(Screen.GARAGE);
-    }
-  };
-
-  // Fix for error in file App.tsx on line 235: Cannot find name 'handleImportSuccess'.
-  const handleImportSuccess = async (newCar: Car, newInvoices: Invoice[]) => {
-    if (!user) return;
-    setIsSyncing(true);
-    try {
-      const carToImport = { ...newCar, ownerId: user.id };
-      const updatedCars = [...allCars, carToImport];
-      setAllCars(updatedCars);
-      db.cars.saveAll(updatedCars);
-
-      const updatedInvoices = [...newInvoices, ...allInvoices];
-      setAllInvoices(updatedInvoices);
-      db.invoices.saveAll(updatedInvoices);
-
-      if (cloud.isConnected()) {
-        await cloud.syncCar(carToImport);
-        for (const inv of newInvoices) {
-          await cloud.syncInvoice(inv);
-        }
-      }
-    } catch (e) {
-      console.error("Import error", e);
-    } finally {
-      setIsSyncing(false);
-      setScreen(Screen.GARAGE);
-    }
+  const [incoming,setIncoming]=useState<Offer[]|null>(null);
+  const [outgoing,setOutgoing]=useState<Offer[]|null>(null);
+  const [offerError,setOfferError]=useState(false);
+  const [clock,setClock]=useState(Date.now);
+  useEffect(()=>{
+    setIncoming(null);setOutgoing(null);setOfferError(false);
+    if(!user || user.role!=='user' || !cloud.getAuth()?.currentUser?.emailVerified)return;
+    const failed=()=>{setOfferError(true);setIncoming([]);setOutgoing([]);};
+    const stopBuyer=cloud.watchTransfers(user.id,'buyer',setIncoming,failed);
+    const stopSeller=cloud.watchTransfers(user.id,'seller',setOutgoing,failed);
+    const stopGarage=cloud.watchGarage(user.id,()=>{
+      if(cloud.getAuth()?.currentUser?.uid!==user.id)return;
+      releaseDocuments();db.cars.saveAll([]);db.invoices.saveAll([]);
+      setActiveCarId(null);setAllCars([]);setAllInvoices([]);setScreen(Screen.GARAGE);
+      setDeleteConfirmation({isOpen:false,carId:null});
+      void loadAllData(user);
+    });
+    const timer=setInterval(()=>setClock(Date.now()),15000);
+    return ()=>{clearInterval(timer);stopBuyer();stopSeller();stopGarage();};
+  },[user?.id,user?.role,loadAllData]);
+  const received=(incoming||[]).filter(o=>o.expiresAt>clock);
+  const sent=(outgoing||[]).filter(o=>o.expiresAt>clock && o.carId===activeCarId);
+  const transferDone=(message:string)=>{
+    if(!user||cloud.getAuth()?.currentUser?.uid!==user.id)return;
+    setActiveCarId(null);setScreen(Screen.GARAGE);
+    showNotification('info','Cession',message);
   };
 
   const handleLogout = async () => {
@@ -379,16 +276,40 @@ const App: React.FC = () => {
     setUser(null);
     setAllCars([]);
     setAllInvoices([]);
-    setAllUsers(db.users.getAll());
+
     db.session.clear();
     setScreen(Screen.AUTH);
   };
 
+  const [verification,setVerification]=useState('');
+  if(user && loadError) return <main className="p-8 max-w-md mx-auto text-white">
+    <h1 className="text-xl font-bold">Garage indisponible</h1>
+    <p className="py-5">Les documents n’ont pas pu être chargés. Vérifiez votre connexion.</p>
+    <button className="rounded-xl bg-red-600 p-3" onClick={()=>window.location.reload()}>Réessayer</button>
+    <button className="p-3" onClick={handleLogout}>Déconnexion</button>
+  </main>;
+  if(user && cloud.getAuth()?.currentUser && !cloud.getAuth().currentUser.emailVerified) return (
+    <main className="mx-auto max-w-md min-h-screen p-8 text-white bg-nsp-bg space-y-6">
+      <h1 className="font-bold text-2xl">Confirmez votre adresse e-mail</h1>
+      <p>Pour protéger vos documents, ouvrez le lien reçu dans votre messagerie puis revenez ici.</p>
+      <button className="w-full rounded-xl p-4 bg-red-600" onClick={async()=>{
+        try{await cloud.verifyEmail();setVerification('Lien demandé. Vérifiez aussi vos indésirables.');}
+        catch{setVerification('Envoi non confirmé. Patientez avant de réessayer.');}
+      }}>Envoyer le lien de vérification</button>
+      <p role="status">{verification}</p>
+      <button className="w-full rounded-xl p-4 bg-white/10" onClick={async()=>{
+        try{const a=cloud.getAuth().currentUser;await a.reload();await a.getIdToken(true);
+        if(a.emailVerified)window.location.reload();else setVerification('Adresse non confirmée pour le moment.');}
+        catch{setVerification('Reconnectez-vous pour vérifier votre adresse.');}
+      }}>J’ai confirmé mon adresse</button>
+      <button className="p-3" onClick={handleLogout}>Déconnexion</button>
+    </main>
+  );
   return (
     <div className="max-w-md mx-auto bg-nsp-bg shadow-2xl min-h-[100dvh] flex flex-col overflow-x-hidden relative">
-      {isSyncing && (
+      {isSyncing && user?.role !== 'admin' && (
         <div className="fixed top-2 left-1/2 -translate-x-1/2 z-[3000] bg-nsp-primary text-white px-3 py-1.5 rounded-full text-[8px] font-black uppercase flex items-center gap-2 shadow-2xl border border-white/10 pointer-events-none animate-fade-in">
-           <RefreshCw size={10} className="animate-spin" /> Protection Cloud Active
+           <RefreshCw size={10} className="animate-spin" /> Synchronisation…
         </div>
       )}
       {!isDatabaseReady ? (
@@ -399,14 +320,18 @@ const App: React.FC = () => {
       ) : (
         <div className="flex-1 flex flex-col w-full h-full min-h-full">
          {screen === Screen.AUTH && <AuthScreen onLogin={handleLogin} onNotify={showNotification} />}
-         {screen === Screen.GARAGE && <GarageScreen user={user!} cars={allCars} invoices={allInvoices} onSelectCar={(id) => { setActiveCarId(id); setScreen(Screen.DASHBOARD); }} onViewInvoices={(id) => { setActiveCarId(id); setScreen(Screen.INVOICES_LIST); }} onAddCar={() => setScreen(Screen.ONBOARDING)} onLogout={handleLogout} onBuyCar={() => setScreen(Screen.BUY_CAR)} onRefresh={() => loadAllData(user!)} onDeleteCar={handleDeleteCar} onNotify={showNotification} />}
-         {screen === Screen.ADMIN_DASHBOARD && <AdminDashboardScreen currentUser={user!} allUsers={allUsers} allCars={allCars} allInvoices={allInvoices} onLogout={handleLogout} onUpdateUser={handleUpdateUser} onDeleteUser={handleDeleteUser} onRefresh={() => loadAllData(user!)} onNotify={showNotification} />}
-         {screen === Screen.DASHBOARD && activeCarId && <DashboardScreen user={user!} car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} notifications={notifications} aiStatus={{status:'neutral', message:''}} onBackToGarage={() => setScreen(Screen.GARAGE)} onAddInvoice={() => setScreen(Screen.ADD_INVOICE)} onSellCar={() => setScreen(Screen.SELL_CAR)} onBuyCar={() => {}} onAssistance={() => setScreen(Screen.ASSISTANCE)} onDeleteCar={() => handleDeleteCar(activeCarId)} onUpdateSpecs={() => {}} onUpdateCar={handleSaveCar} onDeleteInvoice={handleDeleteInvoice} onNotify={showNotification} />}
-         {screen === Screen.ONBOARDING && <OnboardingScreen onSave={(c) => { handleSaveCar({...c, ownerId: user!.id}); setScreen(Screen.GARAGE); }} onCancel={() => setScreen(Screen.GARAGE)} onNotify={showNotification} />}
+         {(screen===Screen.SELL_CAR||screen===Screen.BUY_CAR) && (offerError?
+           <div className="p-6 text-white"><p>Impossible de vérifier les invitations. Aucune action n’a été lancée depuis cet écran.</p><button className="p-4 underline" onClick={()=>setScreen(Screen.GARAGE)}>Retour au garage</button></div>:
+           <TransferScreen car={screen===Screen.SELL_CAR?allCars.find(c=>c.id===activeCarId):undefined}
+             count={allInvoices.filter(i=>i.carId===activeCarId).length}
+             offers={screen===Screen.SELL_CAR?sent:received} ready={incoming!==null&&outgoing!==null}
+             back={()=>setScreen(screen===Screen.SELL_CAR?Screen.DASHBOARD:Screen.GARAGE)} done={transferDone}/>)}
+         {screen === Screen.GARAGE && <GarageScreen syncWarning={pushWarningFor===user?.id} user={user!} cars={allCars} invoices={allInvoices} onSelectCar={(id) => { setFromGarage(false); setActiveCarId(id); setScreen(Screen.DASHBOARD); }} onViewInvoices={(id) => { setFromGarage(true); setActiveCarId(id); setScreen(Screen.INVOICES_LIST); }} onAddCar={() => setScreen(Screen.ONBOARDING)} onLogout={handleLogout} pendingCount={received.length} onBuyCar={()=>setScreen(Screen.BUY_CAR)} onRefresh={() => loadAllData(user!)} onDeleteCar={handleDeleteCar} onNotify={showNotification} />}
+         {screen === Screen.ADMIN_DASHBOARD && user?.role==='admin' && <AdminDashboardScreen key={user.id} currentUser={user} onLogout={handleLogout} onNotify={showNotification} />}
+         {screen === Screen.DASHBOARD && activeCarId && <DashboardScreen user={user!} car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} notifications={notifications} aiStatus={{status:'neutral', message:''}} onBackToGarage={() => setScreen(Screen.GARAGE)} onAddInvoice={() => setScreen(Screen.ADD_INVOICE)} onSellCar={()=>setScreen(Screen.SELL_CAR)} onBuyCar={() => {}} onAssistance={() => setScreen(Screen.ASSISTANCE)} onDeleteCar={() => handleDeleteCar(activeCarId)} onUpdateSpecs={() => {}} onUpdateCar={handleSaveCar} onDeleteInvoice={handleDeleteInvoice} onNotify={showNotification} />}
+         {screen === Screen.ONBOARDING && <OnboardingScreen onSave={async (c) => { await handleSaveCar({...c, ownerId: user!.id}); if(cloud.getAuth()?.currentUser?.uid===user?.id) setScreen(Screen.GARAGE); }} onCancel={() => setScreen(Screen.GARAGE)} onNotify={showNotification} />}
          {screen === Screen.ADD_INVOICE && <AddInvoiceScreen carId={activeCarId!} onSave={handleSaveInvoice} onCancel={() => setScreen(Screen.DASHBOARD)} />}
-         {screen === Screen.INVOICES_LIST && activeCarId && <InvoicesListScreen car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} onBack={() => setScreen(Screen.DASHBOARD)} onAdd={() => setScreen(Screen.ADD_INVOICE)} onDelete={handleDeleteInvoice} />}
-         {screen === Screen.SELL_CAR && activeCarId && <SellCarScreen car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} onCancel={() => setScreen(Screen.DASHBOARD)} onConfirmTransfer={handleTransferComplete} />}
-         {screen === Screen.BUY_CAR && <BuyCarScreen onCancel={() => setScreen(Screen.GARAGE)} onImportSuccess={handleImportSuccess} />}
+         {screen === Screen.INVOICES_LIST && activeCarId && <InvoicesListScreen car={allCars.find(c => c.id === activeCarId)!} invoices={allInvoices.filter(i => i.carId === activeCarId)} onBack={() => setScreen(fromGarage?Screen.GARAGE:Screen.DASHBOARD)} onAdd={() => setScreen(Screen.ADD_INVOICE)} onDelete={handleDeleteInvoice} />}
          {screen === Screen.ASSISTANCE && <AssistanceScreen onBack={() => setScreen(Screen.DASHBOARD)} canUseAssistance={true} onRequireAccess={() => {}} onNotify={showNotification} />}
         </div>
       )}
