@@ -25,7 +25,22 @@ export async function handle(input,actor,token,request=call,remove=del){
     return rows.filter(r=>r.document).map(r=>r.document);
   };
   if(action==='list'){
-    const [profiles,vehicles,documents]=await Promise.all([query('users',basic),query('cars',['ownerId','name','plate','initialKm']),query('invoices',['carId'])]);
+    // Read only the dashboard columns. Do not fetch attachment bytes, even temporarily.
+    const list=async (collection,columns)=>{
+      const params=new URLSearchParams({pageSize:'200'});
+      for(const field of columns)params.append('mask.fieldPaths',field);
+      const docs=[],seen=new Set();
+      for(;;){
+        const page=await request(fs+'/'+collection+'?'+params,undefined,token,'GET');
+        requireThat(page && !page.error && (page.documents===undefined || Array.isArray(page.documents)),502);
+        docs.push(...(page.documents||[]));
+        if(!page.nextPageToken)return docs;
+        requireThat(typeof page.nextPageToken==='string' && !seen.has(page.nextPageToken),502);
+        seen.add(page.nextPageToken);
+        params.set('pageToken',page.nextPageToken);
+      }
+    };
+    const [profiles,vehicles,documents]=await Promise.all([list('users',basic),list('cars',['ownerId','name','plate','initialKm']),list('invoices',['carId'])]);
     const users=profiles.map(d=>({...decode(d),id:idOf(d)})).filter(u=>u.role==='user' && !managers().includes(u.id))
       .map(u=>({id:u.id,name:String(u.name||'Sans nom'),email:String(u.email||''),createdAt:u.createdAt,passwordResetRequested:u.passwordResetRequested===true,role:'user'}));
     const ids=new Set(users.map(u=>u.id));
