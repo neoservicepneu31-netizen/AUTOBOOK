@@ -1,4 +1,5 @@
 
+
 import { initializeApp } from 'firebase/app';
 import { getFirestore as getLiteDb, getDoc as readRemote, doc as remoteDoc } from 'firebase/firestore/lite';
 import { 
@@ -16,15 +17,17 @@ import {
   orderBy,
   getDoc,
   getDocFromServer,
+  updateDoc, getDocsFromServer,
   writeBatch
 } from 'firebase/firestore';
 import { 
+  setPersistence, browserLocalPersistence, browserSessionPersistence,
   getAuth, 
   signInWithEmailAndPassword, 
   createUserWithEmailAndPassword, 
   signOut, 
   onAuthStateChanged, 
-  sendPasswordResetEmail,
+  sendPasswordResetEmail, sendEmailVerification,
   GoogleAuthProvider,
   signInWithPopup,
   User as FirebaseUser
@@ -32,48 +35,28 @@ import {
 import { User, Car, Invoice, AppNotification } from '../types';
 
 // Import the Firebase configuration
-import firebaseConfig from '../firebase-applet-config.json';
-
-const config = (firebaseConfig as any).default || firebaseConfig;
-
+import type isolatedConfig from '../firebase-test.json';
+declare const __AUTOBOOK_WEB__: typeof isolatedConfig;
+const config = typeof __AUTOBOOK_WEB__ === 'undefined' ? null : __AUTOBOOK_WEB__;
 const API_DISABLED_KEY = 'AUTOBOOK_CLOUD_API_DISABLED';
 let db: any = null;
 let auth: any = null;
 let isRealFirebase = false;
 
-console.log("🔍 Firebase Config Check:", {
-  hasApiKey: !!config.apiKey,
-  apiKey: config.apiKey ? (config.apiKey.substring(0, 5) + "...") : "MISSING",
-  projectId: config.projectId
-});
-
 try {
-    if (config.apiKey && config.apiKey !== "VOTRE_API_KEY") {
+    if (config?.apiKey && config.apiKey !== "VOTRE_API_KEY") {
         const app = initializeApp(config);
         db = getFirestore(app, config.firestoreDatabaseId);
         auth = getAuth(app);
+        auth.languageCode = 'fr';
         isRealFirebase = true;
         console.log("✅ Firebase Initialisé avec succès");
         
-        // Test connection
-        const testConnection = async () => {
-          try {
-            await getDocFromServer(doc(db, 'test', 'connection'));
-            console.log("📡 Connexion Firestore OK");
-          } catch (error) {
-            if(error instanceof Error && error.message.includes('the client is offline')) {
-              console.error("⚠️ Please check your Firebase configuration. The client is offline.");
-            } else {
-              console.warn("ℹ️ Firestore connection test result:", error);
-            }
-          }
-        };
-        testConnection();
     } else {
         console.warn("⚠️ Firebase non configuré (Clé API manquante ou placeholder)");
     }
 } catch (e) {
-    console.error("❌ Erreur d'initialisation Firebase:", e);
+    console.error("❌ Erreur d'initialisation Firebase:");
 }
 
 enum OperationType {
@@ -105,26 +88,8 @@ interface FirestoreErrorInfo {
 }
 
 function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth?.currentUser?.uid,
-      email: auth?.currentUser?.email,
-      emailVerified: auth?.currentUser?.emailVerified,
-      isAnonymous: auth?.currentUser?.isAnonymous,
-      tenantId: auth?.currentUser?.tenantId,
-      providerInfo: auth?.currentUser?.providerData.map((provider: any) => ({
-        providerId: provider.providerId,
-        displayName: provider.displayName,
-        email: provider.email,
-        photoUrl: provider.photoURL
-      })) || []
-    },
-    operationType,
-    path
-  }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  console.error('Échec Firestore', operationType);
+  throw new Error('Synchronisation impossible. Vérifiez votre accès et réessayez.');
 }
 
 // Firestore may reorder keys and retain additional fields on merge.
@@ -161,8 +126,6 @@ const cleanData = (obj: any): any => {
   return newObj;
 };
 
-const ADMIN_EMAILS = ["neoservicepneu31@gmail.com", "fernand1802@gmail.com"];
-
 class CloudConnector {
   private static instance: CloudConnector;
   private constructor() {}
@@ -174,11 +137,16 @@ class CloudConnector {
     return CloudConnector.instance;
   }
 
-  private getRoleByEmail(email: string | null | undefined, currentRole: 'user' | 'admin' = 'user'): 'user' | 'admin' {
-    if (email && ADMIN_EMAILS.some(adminEmail => adminEmail.toLowerCase() === email.toLowerCase())) {
-      return 'admin';
-    }
-    return currentRole;
+  private async resolveRole(account:FirebaseUser): Promise<'user'|'admin'> {
+    if(!account.emailVerified || (await account.getIdTokenResult()).signInProvider!=='google.com') return 'user';
+    try {return (await this.manager('session')).authorized===true?'admin':'user';}
+    catch {return 'user';}
+  }
+
+  async verifyEmail(){
+    if(!auth.currentUser) throw new Error('Session expirée');
+    auth.languageCode='fr';
+    await sendEmailVerification(auth.currentUser);
   }
 
   public isConnected(): boolean {
@@ -200,53 +168,48 @@ class CloudConnector {
       const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
       if (userDoc.exists()) {
         const userData = userDoc.data() as User;
-        const role = this.getRoleByEmail(firebaseUser.email || email, userData.role);
+        const role = await this.resolveRole(firebaseUser);
         
         // Si le rôle a changé (ex: promu admin via email), on synchronise
-        if (role !== userData.role) {
-          const updatedUser = { ...userData, uid: firebaseUser.uid, role };
-          await setDoc(doc(db, "users", firebaseUser.uid), updatedUser);
-          return updatedUser;
-        }
-        
-        return { ...userData, uid: firebaseUser.uid } as User;
+        return { ...userData, id: firebaseUser.uid, role } as User;
       } else {
         // Créer un profil par défaut si inexistant (cas rare)
         const newUser: User = {
           id: firebaseUser.uid,
           email: firebaseUser.email || email,
           name: firebaseUser.displayName || email.split('@')[0],
-          role: this.getRoleByEmail(firebaseUser.email || email, 'user'),
+          role: await this.resolveRole(firebaseUser),
           createdAt: new Date().toISOString()
         };
-        await this.syncUser(newUser);
+        await this.syncUser({...newUser,role:'user',isValidated:false});
         return newUser;
       }
     } catch (e: any) {
-      console.error("Login Error:", e);
+      console.error("Login Error:");
       throw e;
     }
   }
 
-  public async register(email: string, password: string, name: string, role: 'user' | 'admin' = 'user'): Promise<User> {
+  public async register(email: string, password: string, name: string): Promise<User> {
     if (!this.isConnected()) throw new Error("Cloud non connecté");
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      if(!name.trim() || name.trim().length>=100 || password.length<12) throw new Error('Inscription invalide');
+      const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
       const firebaseUser = userCredential.user;
       
       const newUser: User = {
         id: firebaseUser.uid,
-        email,
-        name,
-        role: this.getRoleByEmail(email, role),
+        email: firebaseUser.email || email.trim(),
+        name: name.trim(),
+        role: 'user',
         createdAt: new Date().toISOString(),
-        isValidated: true
+        isValidated: false
       };
       
-      await this.syncUser(newUser);
+      await this.syncUser({...newUser,role:'user',isValidated:false});
       return newUser;
     } catch (e: any) {
-      console.error("Register Error:", e);
+      console.error("Register Error:");
       throw e;
     }
   }
@@ -262,29 +225,23 @@ class CloudConnector {
       const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
       if (userDoc.exists()) {
         const userData = userDoc.data() as User;
-        const role = this.getRoleByEmail(firebaseUser.email, userData.role);
+        const role = await this.resolveRole(firebaseUser);
         
-        if (role !== userData.role) {
-          const updatedUser = { ...userData, id: firebaseUser.uid, role };
-          await this.syncUser(updatedUser);
-          return updatedUser;
-        }
-        
-        return { ...userData, id: firebaseUser.uid } as User;
+        return { ...userData, id: firebaseUser.uid, role } as User;
       } else {
         const newUser: User = {
           id: firebaseUser.uid,
           email: firebaseUser.email || '',
           name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Utilisateur',
-          role: this.getRoleByEmail(firebaseUser.email, 'user'),
+          role: await this.resolveRole(firebaseUser),
           createdAt: new Date().toISOString(),
-          isValidated: true
+          isValidated: false
         };
-        await this.syncUser(newUser);
+        await this.syncUser({...newUser,role:'user',isValidated:false});
         return newUser;
       }
     } catch (e: any) {
-      console.error("Google Login Error:", e);
+      console.error("Google Login Error:");
       throw e;
     }
   }
@@ -323,21 +280,27 @@ class CloudConnector {
     return onAuthStateChanged(auth, async (firebaseUser: FirebaseUser | null) => {
       if (firebaseUser) {
         try {
+          if(!firebaseUser.emailVerified){
+            callback({id:firebaseUser.uid,role:'user',name:'',email:firebaseUser.email||''});
+            return;
+          }
           const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
+          if (auth.currentUser?.uid!==firebaseUser.uid) return;
           if (userDoc.exists()) {
             const userData = userDoc.data() as User;
-            const role = this.getRoleByEmail(firebaseUser.email, userData.role);
-            callback({ ...userData, id: firebaseUser.uid, role } as User);
+            const role = await this.resolveRole(firebaseUser);
+            if(role==='admin') await setPersistence(auth,browserSessionPersistence);
+            if(auth.currentUser?.uid===firebaseUser.uid)callback({ ...userData, id: firebaseUser.uid, role } as User);
           } else {
             callback({
               id: firebaseUser.uid,
               email: firebaseUser.email || '',
               name: firebaseUser.displayName || '',
-              role: this.getRoleByEmail(firebaseUser.email, 'user')
+              role: await this.resolveRole(firebaseUser)
             } as User);
           }
         } catch (e) {
-          console.error("Auth State Change Error:", e);
+          console.error("Auth State Change Error:");
           callback(null);
         }
       } else {
@@ -346,9 +309,67 @@ class CloudConnector {
     });
   }
 
-  public async resetPassword(email: string): Promise<void> {
-    if (!this.isConnected()) return;
-    await sendPasswordResetEmail(auth, email);
+  async transfer(input:Record<string,unknown>){
+    const token=await auth.currentUser?.getIdToken();
+    if(!token || !navigator.onLine) throw new Error('Connexion requise');
+    const res=await fetch('/api/transfer',{method:'POST',redirect:'error',cache:'no-store',
+      signal:AbortSignal.timeout(35000),headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify(input)});
+    if(!res.ok) throw new Error(res.status===429?'Patientez 30 secondes entre deux invitations.':res.status===409?'Invitation indisponible. Vérifiez le compte de l’acheteur, la date et le dossier.':
+      res.status===503?'Service de cession indisponible. Vérifiez votre garage avant de réessayer.':
+      'Action refusée. Vérifiez votre connexion et votre adresse e-mail.');
+    const data=await res.json();
+    if(!data.ok && !data.id) throw new Error('Action non confirmée.');
+    return data;
+  }
+
+  watchTransfers(uid:string,field:'buyer'|'seller',update:(rows:any[])=>void,failed:()=>void){
+    const q=query(collection(db,'transfers'),where(field,'==',uid));
+    return onSnapshot(q,{includeMetadataChanges:true},snap=>{
+      if(!snap.metadata.fromCache) update(snap.docs.map(d=>({...d.data(),expiresAt:d.data().expiresAt.toMillis()})));
+    },failed);
+  }
+
+  watchGarage(uid:string,changed:()=>void){
+    let previous:string|undefined;
+    return onSnapshot(doc(db,'users',uid),{includeMetadataChanges:true},snapshot=>{
+      if(snapshot.metadata.fromCache)return;
+      if(!snapshot.exists())return;
+      if(snapshot.data().deleting && auth.currentUser?.uid===uid){void this.logout();return;}
+      const next=snapshot.data().garageRevision||'initial';
+      if(previous!==undefined && previous!==next) changed();
+      previous=next;
+    },()=>{if(auth.currentUser?.uid===uid)void this.logout();});
+  }
+
+  async manager(action:string, payload:Record<string,unknown>={}) {
+    const token=await auth.currentUser?.getIdToken();
+    if(!token) throw new Error('Session expirée');
+    const res=await fetch('/api/manager',{method:'POST',redirect:'error',cache:'no-store',
+      signal:AbortSignal.timeout(45000),
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({...payload,action})});
+    if(!res.ok) throw new Error(res.status===429?'Attendez une minute avant de demander un autre envoi.':res.status===401?'Reconnectez-vous avec Google pour confirmer votre identité.':res.status===403?'Accès gérant refusé.':'Opération non confirmée. Actualisez la console.');
+    return res.json();
+  }
+
+  async prepareSession(remember: boolean) {
+    await setPersistence(auth, remember ? browserLocalPersistence : browserSessionPersistence);
+  }
+
+  async resetPassword(email: string) {
+    if (!this.isConnected() || !navigator.onLine) throw new Error('Connexion indisponible');
+    auth.languageCode = 'fr';
+    await sendPasswordResetEmail(auth, email.trim());
+  }
+
+  async setSupport(uid: string, pending: boolean) {
+    if (!auth.currentUser || !navigator.onLine) throw new Error('Connexion indisponible');
+    await updateDoc(doc(db,'users',uid),{passwordResetRequested:pending});
+  }
+
+  async resetForClient(uid:string, expectedEmail:string) {
+    await this.manager('reset',{uid,email:expectedEmail});
   }
 
   public isApiDisabled(): boolean {
@@ -365,11 +386,10 @@ class CloudConnector {
   async testConnectionDiagnostic(): Promise<{success: boolean, message: string, code?: string}> {
     if (!isRealFirebase) return { success: false, message: "Firebase n'est pas configuré (Clé API manquante)." };
     try {
-      const q = query(collection(db, "users"), limit(1));
-      await getDocs(q);
+      await this.manager('session');
       return { success: true, message: "Connexion établie avec succès. Le Cloud est accessible." };
     } catch (e: any) {
-      console.error("Diagnostic Error:", e);
+      console.error("Diagnostic Error:");
       return { 
         success: false, 
         message: e.message || "Erreur inconnue", 
@@ -391,54 +411,13 @@ class CloudConnector {
     } catch (e: any) { 
         if(e.code === 'permission-denied') {
           localStorage.setItem(API_DISABLED_KEY, 'true');
-          handleFirestoreError(e, OperationType.WRITE, path);
         }
-    }
-  }
-
-  async fetchUserByEmail(email: string): Promise<User | null> {
-    if (!this.isConnected()) return null;
-    const path = "users";
-    try {
-      const q = query(collection(db, "users"), where("email", "==", email.toLowerCase()), limit(1));
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        return { ...snap.docs[0].data(), id: snap.docs[0].id } as User;
-      }
-      return null;
-    } catch (e) {
-      handleFirestoreError(e, OperationType.GET, path);
-      return null;
-    }
-  }
-
-  async fetchAllUsersRaw(): Promise<User[]> {
-    if (!this.isConnected()) return [];
-    const path = "users";
-    try {
-        const querySnapshot = await getDocs(collection(db, "users"));
-        return querySnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as User));
-    } catch (e: any) { 
-      handleFirestoreError(e, OperationType.LIST, path);
-      throw e;
-    }
-  }
-
-  async fetchAllUsers(): Promise<User[]> {
-    if (!this.isConnected()) return [];
-    const path = "users";
-    try {
-        const q = query(collection(db, "users"), limit(1000)); 
-        const querySnapshot = await getDocs(q);
-        return querySnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id } as User));
-    } catch (e: any) { 
-      handleFirestoreError(e, OperationType.LIST, path);
-      return []; 
+        handleFirestoreError(e, OperationType.WRITE, path);
     }
   }
 
   async syncCar(car: Car): Promise<void> {
-    if (!this.isConnected()) return;
+    if (!this.isConnected()) throw new Error('Connexion requise');
     const path = `cars/${car.id}`;
     try {
       const cleaned = cleanData(car);
@@ -448,26 +427,14 @@ class CloudConnector {
     }
   }
 
-  async deleteCar(carId: string): Promise<void> {
-    if (!this.isConnected()) return;
-    const path = `cars/${carId}`;
-    try {
-      await deleteDoc(doc(db, "cars", carId));
-    } catch (e) { 
-      handleFirestoreError(e, OperationType.DELETE, path);
-    }
-  }
-
-  async fetchAllCars(): Promise<Car[]> {
-    if (!this.isConnected()) return [];
-    const path = "cars";
-    try {
-      const snap = await getDocs(collection(db, "cars"));
-      return snap.docs.map(d => ({ ...d.data(), id: d.id } as Car));
-    } catch (e) { 
-      handleFirestoreError(e, OperationType.LIST, path);
-      return []; 
-    }
+  async removeCarAndInvoices(carId:string) {
+    const rows=await getDocsFromServer(query(collection(db,'invoices'),where('carId','==',carId)));
+    if(rows.size>490)throw new Error('Dossier volumineux');
+    const batch=writeBatch(db);
+    rows.docs.forEach(d=>batch.delete(d.ref));
+    batch.set(doc(db,'retiredCars',carId),{retired:true});
+    batch.delete(doc(db,'cars',carId));
+    await batch.commit();
   }
 
   async syncInvoice(invoice: Invoice): Promise<void> {
@@ -500,7 +467,7 @@ class CloudConnector {
   }
 
   async deleteInvoice(invoiceId: string): Promise<void> {
-    if (!this.isConnected()) return;
+    if (!this.isConnected()) throw new Error('Connexion requise');
     const path = `invoices/${invoiceId}`;
     try {
       await deleteDoc(doc(db, "invoices", invoiceId));
@@ -509,24 +476,12 @@ class CloudConnector {
     }
   }
 
-  async fetchAllInvoices(): Promise<Invoice[]> {
-    if (!this.isConnected()) return [];
-    const path = "invoices";
-    try {
-      const snap = await getDocs(collection(db, "invoices"));
-      return snap.docs.map(d => ({ ...d.data(), id: d.id } as Invoice));
-    } catch (e) { 
-      handleFirestoreError(e, OperationType.LIST, path);
-      return []; 
-    }
-  }
-
   async fetchUserCars(userId: string): Promise<Car[]> {
     if (!this.isConnected()) return [];
     const path = "cars";
     try {
       const q = query(collection(db, "cars"), where("ownerId", "==", userId));
-      const snap = await getDocs(q);
+      const snap = await getDocsFromServer(q);
       return snap.docs.map(d => ({ ...d.data(), id: d.id } as Car));
     } catch (e) { 
       handleFirestoreError(e, OperationType.LIST, path);
@@ -539,32 +494,12 @@ class CloudConnector {
     const path = "invoices";
     try {
       const q = query(collection(db, "invoices"), where("carId", "==", carId));
-      const snap = await getDocs(q);
+      const snap = await getDocsFromServer(q);
       return snap.docs.map(d => ({ ...d.data(), id: d.id } as Invoice));
     } catch (e) { 
       handleFirestoreError(e, OperationType.LIST, path);
       return []; 
     }
-  }
-
-  async deleteUser(userId: string): Promise<void> {
-    if (!this.isConnected()) return;
-    const path = `users/${userId}`;
-    try {
-      await deleteDoc(doc(db, "users", userId));
-    } catch (e) { 
-      handleFirestoreError(e, OperationType.DELETE, path);
-    }
-  }
-
-  listenToAllUsers(callback: (users: User[]) => void) {
-    if (!this.isConnected()) return null;
-    const path = "users";
-    return onSnapshot(collection(db, "users"), (snapshot) => {
-      callback(snapshot.docs.map(doc => doc.data() as User));
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
-    });
   }
 
   async sendNotification(notification: AppNotification): Promise<void> {
@@ -647,7 +582,7 @@ class CloudConnector {
       });
       await batch.commit();
     } catch (e) {
-      console.error("Error marking all as read:", e);
+      console.error("Error marking all as read:");
     }
   }
 
@@ -662,7 +597,7 @@ class CloudConnector {
       });
       await batch.commit();
     } catch (e) {
-      console.error("Error marking all user notifications as read:", e);
+      console.error("Error marking all user notifications as read:");
     }
   }
 }

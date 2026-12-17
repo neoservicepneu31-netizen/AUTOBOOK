@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import firebase from '../firebase-applet-config.json' with { type: 'json' };
+import {identity} from './identity.js';
 import { get, put, list, BlobNotFoundError } from '@vercel/blob';
 import { generateVAPIDKeys, sendNotification } from 'web-push';
 
@@ -48,6 +48,19 @@ const store = {
     return result.etag;
   }
 };
+
+export async function detachReminders(uid,carId,storage=store) {
+  const path=prefix+'devices/'+digest(uid)+'.json';
+  for(let attempt=0;attempt<3;attempt++){
+    const row=await storage.read(path);
+    if(!row)return;
+    const events=row.data.events||[];
+    const remaining=events.filter(e=>e.id!==digest(uid+':'+carId+':'+e.kind+':'+e.due));
+    if(remaining.length===events.length)return;
+    try{await storage.write(path,{...row.data,events:remaining},row.etag);return;}
+    catch(error){if(attempt===2)throw error;}
+  }
+}
 
 async function signingKeys() {
   const path = prefix+'keys.json';
@@ -100,12 +113,11 @@ export async function deliver(path, day, send, storage=store) {
 }
 
 async function uidFromToken(header) {
-  if (!header?.startsWith('Bearer ')) return null;
-  const response=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key='+encodeURIComponent(firebase.apiKey),
-    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({idToken:header.slice(7)}),signal:AbortSignal.timeout(6000)});
-  if (!response.ok) return null;
-  const user=(await response.json()).users?.[0];
-  return user && !user.disabled ? user.localId : null;
+  try {
+    const {user,claims}=await identity(header);
+    return user.emailVerified===true && claims.email_verified===true && claims.email===user.email ? user.localId : null;
+  } catch { return null; }
+
 }
 
 export default async function handler(req,res) {

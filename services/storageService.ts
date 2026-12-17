@@ -14,40 +14,11 @@ const KEYS = {
   LAST_EMAIL: 'AUTOBOOK_LAST_KNOWN_EMAIL' // Utilisé pour la restauration de session uniquement si l'utilisateur l'a accepté
 };
 
-const DEFAULT_USERS: User[] = [
-  { 
-    id: 'admin-001', 
-    name: 'Administrateur National', 
-    email: 'neoservicepneu31@gmail.com', 
-    role: 'admin',
-    isValidated: true,
-    clientType: 'existing'
-  }
-];
-
-const loadData = <T>(key: string, fallback: T): T => {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length === 0 && key === KEYS.USERS) return fallback;
-    return parsed || fallback;
-  } catch (e) {
-    console.error(`[Storage] Erreur lecture ${key}`);
-    return fallback;
-  }
-};
-
-const saveData = <T>(key: string, data: T): boolean => {
-  try {
-    if (!data) return false;
-    localStorage.setItem(key, JSON.stringify(data));
-    return true;
-  } catch (e) {
-    console.error(`[Storage] Quota plein ou erreur écriture ${key}`);
-    return false;
-  }
-};
+// Le serveur reste la source de vérité. Aucun nouveau document dans localStorage.
+const DEFAULT_USERS: User[] = [];
+const sessionData = new Map<string,unknown>();
+const loadData = <T>(key:string, fallback:T):T => (sessionData.get(key) as T) ?? fallback;
+const saveData = <T>(key:string,data:T) => {sessionData.set(key,data); return true;};
 
 export const db = {
   users: {
@@ -75,14 +46,18 @@ export const db = {
     saveAll: (invoices: Invoice[]) => saveData(KEYS.INVOICES, invoices)
   },
   session: {
-    get: () => localStorage.getItem(KEYS.SESSION),
-    set: (userId: string) => localStorage.setItem(KEYS.SESSION, userId),
-    clear: () => {
-      localStorage.removeItem(KEYS.SESSION);
-      // Nous ne supprimons pas forcément LAST_EMAIL pour permettre la reconnexion auto dans App.tsx
-      // Mais AuthScreen ne l'affichera pas visuellement pour la confidentialité.
+    get: () => loadData<string|null>(KEYS.SESSION,null),
+    set: (uid:string) => {
+      if (sessionData.get(KEYS.SESSION)!==uid) sessionData.clear();
+      sessionData.set(KEYS.SESSION,uid);
     },
-    getLastEmail: () => localStorage.getItem(KEYS.LAST_EMAIL),
-    setLastEmail: (email: string) => localStorage.setItem(KEYS.LAST_EMAIL, email)
+    clear: () => {
+      sessionData.clear();
+      localStorage.removeItem(KEYS.LAST_EMAIL);
+      localStorage.removeItem(KEYS.SESSION);
+      localStorage.removeItem('AUTOBOOK_REMEMBER_ME');
+    },
+    getLastEmail: () => null,
+    setLastEmail: (_email:string) => localStorage.removeItem(KEYS.LAST_EMAIL)
   }
 };
