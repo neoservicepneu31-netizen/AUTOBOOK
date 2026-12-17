@@ -1,5 +1,11 @@
 import {GoogleGenAI} from '@google/genai';
 import {identity,requireThat,AccessError} from '../services/identity.js';
+function geminiKey(){
+  const env=process.env;
+  if(env.VERCEL_ENV!=='production')return env.API_KEY?.trim();
+  const key=env.AUTOBOOK_GEMINI_SERVER_KEY?.trim();
+  return key && key!==env.API_KEY?.trim()?key:undefined;
+}
 async function readDocument(parts) {
   const model=process.env.AUTOBOOK_SCAN_MODEL || 'gemini-3.5-flash-lite';
   requireThat(/^gemini-[a-z0-9.-]+$/.test(model),503);
@@ -7,7 +13,7 @@ async function readDocument(parts) {
   try {
     const response=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{
       method:'POST',redirect:'error',signal,
-      headers:{'Content-Type':'application/json','x-goog-api-key':process.env.API_KEY.trim()},
+      headers:{'Content-Type':'application/json','x-goog-api-key':geminiKey()},
       body:JSON.stringify({contents:[{role:'user',parts}],generationConfig:{responseMimeType:'application/json'}})
     });
     if(!response.ok){
@@ -61,7 +67,7 @@ const analyzeInvoiceImage = async (base64Data, mimeType = 'image/jpeg') => {
 
 const getPersonalizedMaintenance = async (car, currentKm) => {
   try {
-    const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+    const ai = new GoogleGenAI({ apiKey: geminiKey() });
     const prompt = `Tu es un ingénieur expert pour ${car.name}. 
     Donne les spécifications techniques officielles en JSON strict :
     {
@@ -90,7 +96,7 @@ export default async function analysis(req,res){
     requireThat(req.method==='POST',405);
     const {user,claims}=await identity(req.headers.authorization);
     requireThat(user.emailVerified===true && claims.email_verified===true && claims.email===user.email);
-    requireThat(process.env.API_KEY,503);
+    requireThat(geminiKey(),503);
     const {action,data,mime,name}=req.body||{};
     if(action==='invoice'||action==='insurance'){
       requireThat(typeof data==='string' && data.length<3700000 && (mime==='application/pdf'?data.startsWith('JVBERi'):mime==='image/jpeg' && data.startsWith('/9j/')),400);
