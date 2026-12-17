@@ -46,14 +46,18 @@ export function invoiceEvidence(id:string,items:Invoice[],today=dayInParis()){
       const fluids=ops.some((op:string)=>['oilChange','coolant','brakes'].includes(op));
       const tyre=[specs.tireBrand,specs.tireModel,specs.tireDimensions].filter(Boolean).join(' ');
       const oil=[specs.oilBrand,specs.oilViscosity,specs.oilQuantity].filter(Boolean).join(' ');
+      // Keep original quantities. Suppress only generated summaries of the same line.
+      const lines=specs.mechanicalParts||[];
+      const keys=new Set(lines.map(line=>normalize(line.replace(/^\d+\s+(?:x\s+)?/i,''))));
       const parts=[
-        ...(specs.mechanicalParts||[]),
-        ...(specs.filterRefs||[]).map(ref=>'Filtre · '+ref),
+        ...lines,
+        ...(specs.filterRefs||[]).filter(ref=>!keys.has(normalize(ref)))
+          .map(ref=>/^filtre\b/i.test(ref)?ref:'Filtre · '+ref),
         ...(specs.batteryRef?['Batterie · '+specs.batteryRef]:[]),
         ...(oil?['Huile moteur · '+oil]:[]),
         ...(specs.brakeFluidType?['Liquide de frein · '+specs.brakeFluidType]:[]),
         ...(specs.coolantType?['Liquide de refroidissement · '+specs.coolantType]:[]),
-        ...(tyre?['Pneumatiques · '+tyre]:[])
+        ...(tyre&&!keys.has(normalize('pneu '+tyre))?['Pneumatiques · '+tyre]:[])
       ];
       return {invoice,specs,parts,tires,fluids,
         tireInfo:tires||!!(specs.tireDimensions||specs.tireBrand||specs.tireModel),
@@ -64,7 +68,7 @@ export function invoiceEvidence(id:string,items:Invoice[],today=dayInParis()){
 const normalize=(s:string)=>s.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
   .replace(/\bpneus?\b/g,'pneu').replace(/[^a-z0-9]/g,'');
 export function matchesEvidence(query:string,row:ReturnType<typeof invoiceEvidence>[number]){
-  const index=normalize([...row.parts,text(row.invoice.title),typeof row.invoice.work==='string'?row.invoice.work:''].join(' '));
+  const index=normalize([...row.parts,...(row.tireInfo?['pneus pneumatiques']:[]),text(row.invoice.title),typeof row.invoice.work==='string'?row.invoice.work:''].join(' '));
   const numericSize=normalize(row.specs.tireDimensions||'').replace(/(\d{5})z?r(?=\d{2})/g,'$1');
   return query.split(/\s+/).every(word=>index.includes(normalize(word))||numericSize.includes(normalize(word)));
 }
