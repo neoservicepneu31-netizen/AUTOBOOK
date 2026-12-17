@@ -6,7 +6,7 @@ export function missingReleaseSettings(env,project,cfg={}){
   if(env.VERCEL_ENV!=='production')return [];
   const missing=[];
   if(!project || env.AUTOBOOK_PRODUCTION_PROJECT!==project)missing.push('AUTOBOOK_PRODUCTION_PROJECT');
-  if(!env.API_KEY?.trim())missing.push('API_KEY');
+  if(!env.AUTOBOOK_GEMINI_SERVER_KEY?.trim() || env.AUTOBOOK_GEMINI_SERVER_KEY.trim()===env.API_KEY?.trim())missing.push('AUTOBOOK_GEMINI_SERVER_KEY');
   if(!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(env.AUTOBOOK_MANAGER_EMAIL?.trim()||''))missing.push('AUTOBOOK_MANAGER_EMAIL');
   if(!/^[a-zA-Z0-9_-]{1,128}$/.test(env.AUTOBOOK_MANAGER_UIDS?.trim()||''))missing.push('AUTOBOOK_MANAGER_UIDS');
   if(env.AUTOBOOK_OIDC){
