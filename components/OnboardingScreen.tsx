@@ -1,3 +1,4 @@
+import { PhotoPicker } from './PhotoPicker';
 
 import React, { useState } from 'react';
 import { Car } from '../types';
@@ -29,9 +30,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
   const [photos, setPhotos] = useState<Car['photos']>({ front: null, back: null, left: null, right: null, engine: null, damages: [] });
   const [isProcessing, setIsProcessing] = useState(false);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, type: string) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
+  const handleFileChange = async (file: File, type: string) => {
+    if (file) {
       setIsProcessing(true);
       try {
         const result = await processFile(file, type === 'grayCard' ? 'registration' : 'vehicle');
@@ -48,12 +48,12 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
         }
       } catch (err) { 
         console.error("[Onboarding] Erreur photo:", err);
-        onNotify('error', 'Erreur', err instanceof PhotoError ? err.message : 'Impossible de lire la photo.'); 
+        onNotify('error', 'Erreur', err instanceof PhotoError ? err.message : 'Impossible de lire la photo.');
       } finally { 
         setIsProcessing(false); 
       }
     }
-    e.target.value = ''; 
+
   };
 
   const isStep1Valid = plate.length >= 2 && firstRegDate !== '' && carName !== '';
@@ -126,36 +126,21 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
           
           <div className="relative w-full h-16 rounded-xl border-2 border-dashed flex items-center justify-center gap-3 transition-all overflow-hidden bg-nsp-input">
              {grayCard ? <><img src={safeBase64ToBlobUrl(grayCard)} className="absolute inset-0 w-full h-full object-cover opacity-30" referrerPolicy="no-referrer" /><span className="text-white font-black text-[10px] relative z-10">Carte Grise OK</span></> : <><ScanLine size={20} className="text-white"/><span className="text-white text-xs font-bold">Scanner Carte Grise</span></>}
-             <input 
-              type="file" 
-              accept="image/*" 
-              onChange={e => handleFileChange(e, 'grayCard')} 
-              className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-pointer" 
-             />
+             <PhotoPicker disabled={isProcessing || saving} onFile={file => handleFileChange(file, 'grayCard')} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             {(['front', 'back', 'left', 'right'] as const).map(angle => (
               <div key={angle} className={`relative aspect-square rounded-xl border border-dashed flex flex-col items-center justify-center overflow-hidden bg-nsp-input ${photos[angle] ? 'border-green-500' : 'border-nsp-border'}`}>
                 {photos[angle] ? <img src={safeBase64ToBlobUrl(photos[angle]!)} className="absolute inset-0 w-full h-full object-cover" referrerPolicy="no-referrer" /> : <><Camera size={20} className="text-nsp-sub"/><span className="text-[10px] text-nsp-sub uppercase font-black">{angle === 'front' ? 'AVANT' : angle === 'back' ? 'ARRIÈRE' : angle === 'left' ? 'GAUCHE' : 'DROIT'}</span></>}
-                <input 
-                  type="file" 
-                  accept="image/*" 
-                  onChange={e => handleFileChange(e, angle)} 
-                  className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-pointer" 
-                />
+                <PhotoPicker disabled={isProcessing || saving} onFile={file => handleFileChange(file, angle)} />
               </div>
             ))}
           </div>
 
           <div className={`relative w-full aspect-video rounded-xl border border-dashed flex flex-col items-center justify-center overflow-hidden bg-nsp-input ${photos.engine ? 'border-green-500' : 'border-nsp-border'}`}>
              {photos.engine ? <img src={safeBase64ToBlobUrl(photos.engine)} className="absolute inset-0 w-full h-full object-cover" referrerPolicy="no-referrer" /> : <><Activity size={24} className="text-nsp-primary"/><span className="text-xs text-nsp-sub font-bold mt-2">Photo Compartiment Moteur</span></>}
-             <input 
-              type="file" 
-              accept="image/*" 
-              onChange={e => handleFileChange(e, 'engine')} 
-              className="absolute inset-0 w-full h-full opacity-0 z-10 cursor-pointer" 
-             />
+             <PhotoPicker disabled={isProcessing || saving} onFile={file => handleFileChange(file, 'engine')} />
           </div>
 
           <button onClick={async () => {if(saving)return;setSaving(true);try {await onSave({ id: carId, ownerId: '', name: carName, type: vehicleType, plate, firstRegistrationDate: firstRegDate, fuelType, initialKm: parseInt(initialKm), grayCardUrl: grayCard, photos, initialState: { tires: tiresState, brakes: brakesState, body: bodyState, interior: interiorState, engine: engineState } });} catch {onNotify('error','Garage','Enregistrement non confirmé. Vérifiez la connexion et la taille des photos avant de réessayer.');} finally {setSaving(false);}}} disabled={!isStep3Valid||saving} className="w-full py-5 bg-nsp-primary text-white rounded-2xl font-black text-xs uppercase shadow-xl mt-6">ENTRER AU GARAGE</button>

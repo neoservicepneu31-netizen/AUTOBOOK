@@ -1,3 +1,4 @@
+import { PhotoPicker } from './PhotoPicker';
 import {InvoiceReport} from './InvoiceReport';
 import { prevention } from '../services/prevention.js';
 import { InvoicesListScreen } from './InvoicesListScreen';
@@ -47,14 +48,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
   const [readingInsurance,setReadingInsurance]=useState(false);
   const [insuranceNote,setInsuranceNote]=useState('');
-  const importInsurance=async(e:React.ChangeEvent<HTMLInputElement>)=>{
-    const file=e.target.files?.[0];
-    e.target.value='';
+  const importInsurance=async(file:File)=>{
     if(!file || readingInsurance)return;
     const extract=window.confirm("Envoyer le justificatif à Google Gemini pour lire le numéro de contrat et le téléphone d’assistance ? Annuler permet de conserver uniquement le fichier sans analyse.");
     setReadingInsurance(true);setInsuranceNote('');
     try{
-      const greenCardUrl=await processFile(file);
+      const greenCardUrl=await processFile(file, 'registration');
       await onUpdateCar({...car,insurance:{...car.insurance,greenCardUrl}});
       setActiveReport('insurance');
       setInsuranceNote('Justificatif enregistré. Vérifiez le contrat et le numéro d’assistance.');
@@ -84,9 +83,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     onNotify('success', 'Assurance', '✅ Informations d\'assurance mises à jour.');
   };
 
-  const handlePhotoUpdate = async (e: React.ChangeEvent<HTMLInputElement>, angle: string) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
+  const handlePhotoUpdate = async (file: File, angle: string) => {
+    if (file) {
       setIsUpdatingPhoto(angle);
       try {
         const result = await processFile(file, 'vehicle');
@@ -115,8 +113,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         onNotify('error', 'Erreur', err instanceof PhotoError ? err.message : 'Enregistrement impossible. Vérifiez la connexion et la taille du dossier.');
       } finally {
         setIsUpdatingPhoto(null);
-        // Reset l'input pour permettre de reprendre la même photo si besoin
-        e.target.value = '';
+
       }
     }
   };
@@ -339,25 +336,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   )}
                   <span className="text-xs text-white font-medium relative z-10">C. Grise</span>
                 </button>
-                <label className="absolute bottom-1 right-1 p-1.5 bg-nsp-primary rounded-lg text-white shadow-lg cursor-pointer active:scale-90 transition-transform z-20">
+                <div className="absolute bottom-1 right-1 p-1.5 bg-nsp-primary rounded-lg text-white shadow-lg cursor-pointer active:scale-90 transition-transform z-20">
                   <Camera size={12} />
-                  <input 
-                    type="file" 
-                    accept="image/*,application/pdf" 
-                    onChange={async (e) => {
-                      if (e.target.files?.[0]) {
+                  <PhotoPicker pdf onFile={async file => {
                         try {
-                          const result = await processFile(e.target.files[0], 'registration');
+                          const result = await processFile(file, 'registration');
                           await onUpdateCar({ ...car, grayCardUrl: result });
                           onNotify('success', 'Carte Grise', '✅ Carte grise enregistrée.');
                         } catch (err) {
                           onNotify('error', 'Erreur', 'Impossible de traiter le fichier.');
                         }
-                      }
-                    }} 
-                    className="hidden" 
-                  />
-                </label>
+                  }} />
+                </div>
               </div>
 
               <div className="relative aspect-square group">
@@ -372,14 +362,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                   )}
                   <span className="text-xs text-white font-medium relative z-10">Assurance</span>
                 </button>
-                <label className="absolute bottom-1 right-1 p-1.5 bg-nsp-primary rounded-lg text-white shadow-lg cursor-pointer active:scale-90 transition-transform z-20">
+                <div className="absolute bottom-1 right-1 p-1.5 bg-nsp-primary rounded-lg text-white shadow-lg cursor-pointer active:scale-90 transition-transform z-20">
                   <Camera size={12} />
-                  <input 
-                    type="file" 
-                    accept="image/*,application/pdf" 
-                    disabled={readingInsurance} onChange={importInsurance} className="hidden"
-                  />
-                </label>
+                  <PhotoPicker pdf disabled={readingInsurance} onFile={importInsurance} />
+                </div>
               </div>
 
               {['front', 'back', 'left', 'right'].map(angle => (
@@ -496,18 +482,13 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                                 <Loader2 className="animate-spin text-nsp-primary" size={24} />
                               </div>
                             ) : (
-                              <label 
+                              <div
                                 onClick={(e) => e.stopPropagation()}
                                 className="absolute bottom-3 right-3 p-2 bg-nsp-primary rounded-xl text-white shadow-lg cursor-pointer active:scale-90 transition-transform z-10"
                               >
                                 <Plus size={16} />
-                                <input 
-                                  type="file" 
-                                  accept="image/*" 
-                                  onChange={e => handlePhotoUpdate(e, angle)} 
-                                  className="hidden" 
-                                />
-                              </label>
+                                <PhotoPicker disabled={!!isUpdatingPhoto} onFile={file => handlePhotoUpdate(file, angle)} />
+                              </div>
                             )}
                           </div>
                         </div>
@@ -518,15 +499,10 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                        <p className="text-gray-400 text-[10px] leading-relaxed italic flex-1">
                          Prenez des photos nettes et bien éclairées. Elles complètent le dossier de votre véhicule.
                        </p>
-                       <label className="p-4 bg-nsp-input border border-white/10 rounded-2xl text-white cursor-pointer active:scale-95 transition-all">
+                       <div className="relative p-4 bg-nsp-input border border-white/10 rounded-2xl text-white cursor-pointer active:scale-95 transition-all">
                           <Camera size={20} />
-                          <input 
-                            type="file" 
-                            accept="image/*" 
-                            onChange={e => handlePhotoUpdate(e, 'damage')} 
-                            className="hidden" 
-                          />
-                       </label>
+                          <PhotoPicker disabled={!!isUpdatingPhoto} onFile={file => handlePhotoUpdate(file, 'damage')} />
+                       </div>
                     </div>
 
                     {car.photos.damages.length > 0 && (
@@ -701,15 +677,11 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                      </div>
                      
                      <div className="grid grid-cols-2 gap-3">
-                        <label className="bg-nsp-input border border-white/10 p-5 rounded-2xl flex flex-col items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all">
+                        <div className="relative bg-nsp-input border border-white/10 p-5 rounded-2xl flex flex-col items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all">
                            <Camera size={20} className="text-nsp-primary" />
                            <span className="text-[8px] text-white font-black uppercase">Ajouter le justificatif</span>
-                           <input 
-                             type="file" 
-                             accept="image/*,application/pdf" 
-                             disabled={readingInsurance} onChange={importInsurance} className="hidden"
-                           />
-                        </label>
+                           <PhotoPicker pdf disabled={readingInsurance} onFile={importInsurance} />
+                        </div>
                         
                         {car.insurance?.greenCardUrl && (
                           <button 

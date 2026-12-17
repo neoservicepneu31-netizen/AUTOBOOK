@@ -1,10 +1,11 @@
+import { PhotoPicker } from './PhotoPicker';
 import { names, validDay, dayInParis, prevention } from '../services/prevention.js';
 import {cleanSpecs,specLabels,readScan} from '../services/invoiceEvidence';
 
 import React, { useState, useEffect } from 'react';
 import { Invoice, TechnicalSpecs } from '../types';
 import { Loader2, X, Camera, AlertTriangle, Fuel, Wrench, FileText, Info, Upload, Gauge, Euro } from 'lucide-react';
-import { analyzeInvoiceImage, processFile } from '../services/geminiService';
+import { analyzeInvoiceImage, processFile, PhotoError } from '../services/geminiService';
 
 interface AddInvoiceScreenProps {
   carId: string;
@@ -74,8 +75,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileChange = async (file: File) => {
     if (!file || isAnalyzing || isSubmitting) return;
 
     const mime = file.type || 'image/jpeg';
@@ -90,9 +90,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
       await performAnalysis(base64DataUrl, mime);
     } catch (error: any) {
       setIsAnalyzing(false);
-      setAnalysisError("Erreur de traitement.");
-    } finally {
-      e.target.value = '';
+      setAnalysisError(error instanceof PhotoError ? error.message : "Erreur de traitement.");
     }
   };
 
@@ -150,12 +148,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
           <div className={`relative aspect-[3/4] max-h-[350px] rounded-[2.5rem] border-2 border-dashed flex flex-col items-center justify-center overflow-hidden transition-all mx-auto w-full max-w-[300px] ${isSuccess ? 'border-nsp-success bg-nsp-success/5' : analysisError ? 'border-red-500/30 bg-red-950/10' : 'border-gray-700 bg-nsp-input'}`}>
             
             {!persistentImage && !isAnalyzing && (
-               <input 
-                 type="file" 
-                 accept="image/*" 
-                 onChange={handleFileChange}
-                 className="absolute inset-0 w-full h-full opacity-0 z-50 cursor-pointer"
-               />
+               <PhotoPicker pdf onFile={handleFileChange} />
             )}
 
             {persistentImage ? (
@@ -184,21 +177,15 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId, onSav
                 <div className="relative bg-nsp-primary text-white py-4 rounded-2xl flex flex-col items-center gap-2 shadow-xl overflow-hidden active:scale-95 transition-all">
                    <Camera size={20} />
                    <span className="text-[8px] font-black uppercase tracking-widest">Prendre Photo</span>
-                   <input 
-                    type="file" 
-                    accept="image/*" 
-                    capture="environment" 
-                    onChange={handleFileChange} 
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
-                   />
+                   <PhotoPicker direct label="Prendre une photo" onFile={handleFileChange} />
                 </div>
                 <div className="relative bg-nsp-input border border-white/5 text-white py-4 rounded-2xl flex flex-col items-center gap-2 shadow-xl overflow-hidden active:scale-95 transition-all">
                    <Upload size={20} />
-                   <span className="text-[8px] font-black uppercase tracking-widest">Choisir PDF</span>
+                   <span className="text-[8px] font-black uppercase tracking-widest">Galerie / PDF</span>
                    <input 
                     type="file" 
                     accept="application/pdf,image/*" 
-                    onChange={handleFileChange} 
+                    onChange={e => {const file=e.target.files?.[0];e.target.value='';if(file)void handleFileChange(file);}}
                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" 
                    />
                 </div>
