@@ -28,7 +28,7 @@ import {
   onAuthStateChanged, 
   sendPasswordResetEmail, sendEmailVerification,
   GoogleAuthProvider,
-  signInWithPopup,
+  signInWithPopup, signInWithRedirect, getRedirectResult,
   User as FirebaseUser
 } from 'firebase/auth';
 import { User, Car, Invoice, AppNotification } from '../types';
@@ -41,10 +41,14 @@ const API_DISABLED_KEY = 'AUTOBOOK_CLOUD_API_DISABLED';
 let db: any = null;
 let auth: any = null;
 let isRealFirebase = false;
+// Only the canonical production site serves the matching Firebase sign-in helpers.
+const sameSiteGoogle = typeof location !== 'undefined' &&
+  location.origin==='https://autobook-zxwf.vercel.app' &&
+  config?.projectId?.startsWith('gen-lang-') && config.authDomain===config.projectId+'.firebaseapp.com';
 
 try {
     if (config?.apiKey && config.apiKey !== "VOTRE_API_KEY") {
-        const app = initializeApp(config);
+        const app = initializeApp(sameSiteGoogle ? {...config,authDomain:location.hostname} : config);
         db = getFirestore(app, config.firestoreDatabaseId);
         auth = getAuth(app);
         auth.languageCode = 'fr';
@@ -212,36 +216,27 @@ class CloudConnector {
     }
   }
 
-  public async loginWithGoogle(): Promise<User|null> {
+  public async loginWithGoogle(): Promise<void> {
     if (!this.isConnected()) throw new Error("Cloud non connecté");
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({ prompt: 'select_account' });
-      const userCredential = await signInWithPopup(auth, provider);
-      // The session observer checks the manager once, without touching client profiles.
-      if(sessionStorage.getItem('ab-pro')==='1') return null;
-      const firebaseUser = userCredential.user;
-      
-      const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
-      if (userDoc.exists()) {
-        const userData = userDoc.data() as User;
-        return { ...userData, id: firebaseUser.uid, role:'user' } as User;
-      } else {
-        const newUser: User = {
-          id: firebaseUser.uid,
-          email: firebaseUser.email || '',
-          name: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Utilisateur',
-          role: 'user',
-          createdAt: new Date().toISOString(),
-          isValidated: false
-        };
-        await this.syncUser({...newUser,role:'user',isValidated:false});
-        return newUser;
-      }
-    } catch (e: any) {
-      console.error("Google Login Error:");
-      throw e;
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    if (sameSiteGoogle) {
+      sessionStorage.setItem('ab-google-return','pending');
+      try { await signInWithRedirect(auth, provider); }
+      catch(error){ sessionStorage.removeItem('ab-google-return'); throw error; }
+      return;
     }
+    await signInWithPopup(auth, provider);
+  }
+
+  private googleResult?: Promise<string|undefined>;
+  private finishGoogleReturn(){
+    if(!this.googleResult && sameSiteGoogle && sessionStorage.getItem('ab-google-return')){
+      sessionStorage.removeItem('ab-google-return');
+      const issue='Connexion Google interrompue. Rouvrez AutoBook dans Chrome ou Safari et réessayez.';
+      this.googleResult=getRedirectResult(auth).then(result=>result?.user ? undefined : issue,()=>issue);
+    }
+    return this.googleResult;
   }
 
   public async pushRequest(action:'status'|'enable'|'remove'|'sync',sub: PushSubscription|null,plan?:unknown) {
@@ -276,7 +271,16 @@ class CloudConnector {
       callback(null);
       return () => {};
     }
+    let pending=this.finishGoogleReturn();
     return onAuthStateChanged(auth, async (firebaseUser: FirebaseUser | null) => {
+      const issue=await pending;
+      pending=undefined;
+      if(auth.currentUser!==firebaseUser)return;
+      if(issue && !firebaseUser){
+        sessionStorage.removeItem('ab-pro');
+        callback(null,issue);
+        return;
+      }
       if (firebaseUser) {
         try {
           if(sessionStorage.getItem('ab-pro')==='1'){
@@ -302,12 +306,17 @@ class CloudConnector {
             const role = 'user';
             if(auth.currentUser?.uid===firebaseUser.uid)callback({ ...userData, id: firebaseUser.uid, role } as User);
           } else {
-            callback({
-              id: firebaseUser.uid,
-              email: firebaseUser.email || '',
-              name: firebaseUser.displayName || '',
-              role: 'user'
-            } as User);
+            const profile:User={
+              id:firebaseUser.uid, email:firebaseUser.email||'',
+              name:(firebaseUser.displayName?.trim()||firebaseUser.email?.split('@')[0]||'Utilisateur').slice(0,99),
+              role:'user',createdAt:new Date().toISOString(),isValidated:false
+            };
+            // Finish creating a first Google profile before reading its garage.
+            if((await firebaseUser.getIdTokenResult()).signInProvider==='google.com'){
+              if(auth.currentUser!==firebaseUser)return;
+              await this.syncUser(profile);
+            }
+            if(auth.currentUser===firebaseUser)callback(profile);
           }
         } catch (e) {
           console.error("Auth State Change Error:");
