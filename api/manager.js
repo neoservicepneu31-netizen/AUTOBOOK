@@ -27,6 +27,15 @@ const managerEmail=email=>email?.toLowerCase()===process.env.AUTOBOOK_MANAGER_EM
 const ticketFolder=()=> 'autobook/'+(production()?'live':'preview')+'/support/';
 const ticketPath=uid=>ticketFolder()+hash(uid)+'.json';
 const tickets={
+  async existing(paths){
+    const hits=[];
+    for(const path of paths){
+      const page=await listFiles({prefix:path,limit:2});
+      requireThat(Array.isArray(page.blobs)&&!page.hasMore,502);
+      if(page.blobs.some(b=>b.pathname===path))hits.push(path);
+    }
+    return hits;
+  },
   async read(uid){
     try{
       const file=await get(ticketPath(uid),{access:'private',useCache:false});
@@ -121,7 +130,7 @@ export async function directory(actor,request,token){
     const doc=profiles?.get(u.id),data=doc&&decode(doc);
     if(data?.role && data.role!=='user')continue;
     const matched=data?.role==='user'&&data.email===u.email&&!data.deleting;
-    users.push({...u,role:'user',name:String((matched&&data.name)||u.name||'Sans nom'),
+    users.push({...u,role:'user',name:String((data?.email===u.email&&data.name)||u.name||'Sans nom'),deleting:!!data?.deleting||u.disabled,
       hasProfile:!!matched,disabled:u.disabled||!!(doc&&!matched),
       passwordResetRequested:!!matched&&data.passwordResetRequested===true});
   }
@@ -130,16 +139,7 @@ export async function directory(actor,request,token){
 
 export async function handle(input,actor,token,request=call,remove=del,storage=tickets){
   const {action,uid,email}=input;
-  const query=async (collectionId,keys,field,value)=>{
-    const structuredQuery={from:[{collectionId}],select:{fields:keys.map(fieldPath=>({fieldPath}))}};
-    if(field) structuredQuery.where={fieldFilter:{field:{fieldPath:field},op:'EQUAL',value:str(value)}};
-    const rows=await request(fs+':runQuery',{structuredQuery},token);
-    requireThat(Array.isArray(rows) && rows.every(r=>!r.error),502);
-    return rows.filter(r=>r.document).map(r=>r.document);
-  };
-  if(action==='list'){
-    // Read only the dashboard columns. Do not fetch attachment bytes, even temporarily.
-    const list=async (collection,columns)=>{
+  const list=async (collection,columns)=>{
       const params=new URLSearchParams({pageSize:'200'});
       for(const field of columns)params.append('mask.fieldPaths',field);
       const docs=[],seen=new Set();
@@ -153,6 +153,7 @@ export async function handle(input,actor,token,request=call,remove=del,storage=t
         params.set('pageToken',page.nextPageToken);
       }
     };
+  if(action==='list'){
     const live=production();
     const [directoryData,vehicles,documents]=await Promise.all([
       live?directory(actor,request,token):list('users',basic),
@@ -201,10 +202,10 @@ export async function handle(input,actor,token,request=call,remove=del,storage=t
     return result;
   }
   const profile=live?(await profilesFor([uid],request,token)).get(uid):await request(fs+'/users/'+uid,undefined,token,'GET');
-  requireThat(profile || (live&&action==='reset'),409);
+  requireThat(profile || (live&&['reset','delete'].includes(action)),409);
   clientOnly(uid,profile?decode(profile):{email,role:'user'},email,actor);
   const authUser=(await request(accounts+'lookup',{localId:[uid]},token)).users?.[0];
-  const retry=action==='delete' && decode(profile).deleting===true && !authUser;
+  const retry=action==='delete' && !!profile && decode(profile).deleting===true && !authUser;
   requireThat(retry || (authUser?.localId===uid && authUser.email===email),409);
   if(live&&action!=='delete')requireThat(!authUser.disabled&&(!profile||!decode(profile).deleting),409);
   const commit=writes=>request(fs+':commit',{writes},token);
@@ -220,30 +221,79 @@ export async function handle(input,actor,token,request=call,remove=del,storage=t
     await commit([{update:{name:root+'/notifications/'+id,fields:{id:str(id),userId:str(uid),title:str(input.title),message:str(input.message),type:str(input.type),date:str(new Date().toISOString()),read:{booleanValue:false}}},currentDocument:{exists:false}},record()]);
   }else if(action==='delete'){
     requireThat(input.confirm===true && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && hasStorage());
-    if(live){
-      requireThat(input.confirmEmail===email && input.confirmUid===uid);
-      // Verify private storage is reachable before locking a real customer out.
-      await storage.read(uid);
+    if(live)requireThat(input.confirmEmail===email && input.confirmUid===uid);
+    let stage='inventory';
+    try{
+      const paths=['autobook/'+(live?'live':'preview')+'/devices/'+hash(uid)+'.json'];
+      if(live)paths.push(ticketPath(uid));
+      const inventory=async()=>{
+        // Only fetch ownership keys. Listing also works without query indexes.
+        const [allCars,notices,offers,receipts]=await Promise.all([
+          list('cars',['ownerId']),list('notifications',['userId']),
+          list('transfers',['buyer','seller']),list('invoices',['carId'])
+        ]);
+        const cars=allCars.filter(d=>decode(d).ownerId===uid);
+        const ids=new Set(cars.map(idOf));
+        const other=[
+          ...offers.filter(d=>decode(d).buyer===uid||decode(d).seller===uid),
+          ...receipts.filter(d=>ids.has(decode(d).carId)),
+          ...notices.filter(d=>decode(d).userId===uid)
+        ];
+        requireThat([...cars,...other].every(d=>d.name&&d.updateTime),502);
+        return {cars,other};
+      };
+      await inventory();
+      stage='storage';
+      if(live)await storage.read(uid);
+      if(live&&storage.existing)await storage.existing(paths);
+      stage='lock';
+      const profileName=root+'/users/'+uid;
+      const freeze=profile?profileWrite('deleting',true):{update:{name:profileName,fields:{
+        deleting:{booleanValue:true},email:str(email),role:str('user'),id:str(uid)
+      }},currentDocument:{exists:false}};
+      const lock=await commit([freeze,record()]);
+      let lockedAt=lock.writeResults?.[0]?.updateTime;
+      requireThat(lockedAt,502);
+      stage='disable';
+      if(!retry&&!authUser.disabled)await request(accounts+'update',{localId:uid,disableUser:true},token);
+      stage='inventory';
+      const {cars,other}=await inventory();
+      const limits=[root+'/analysisLimits/'+hash(uid),...['reset','mail'].map(a=>root+'/managerLimits/'+hash(uid+':'+a))];
+      const quotas=await request(fs+':batchGet',{documents:limits,mask:{fieldPaths:['date']}},token);
+      requireThat(limits.every(name=>quotas.some(q=>q.missing===name||q.found?.name===name)),502);
+      stage='storage';
+      const existing=live&&storage.existing?await storage.existing(paths):paths;
+      for(const path of existing)await remove(path);
+      if(live&&storage.existing)requireThat(!(await storage.existing(paths)).length,502);
+      stage='documents';
+      const erase=d=>({delete:d.name,currentDocument:{updateTime:d.updateTime}});
+      const writes=[...other,...quotas.filter(q=>q.found).map(q=>q.found)].map(erase);
+      // Retain the ownership link until all its receipts have been removed.
+      const guarded=async batch=>{
+        const refresh={update:{name:profile?.name||profileName,fields:{deleting:{booleanValue:true}}},
+          updateMask:{fieldPaths:['deleting']},currentDocument:{updateTime:lockedAt}};
+        const result=await commit([refresh,...batch]);
+        lockedAt=result.writeResults?.[0]?.updateTime;
+        requireThat(lockedAt,502);
+      };
+      for(let i=0;i<writes.length;i+=400)await guarded(writes.slice(i,i+400));
+      for(let i=0;i<cars.length;i+=190){
+        const batch=cars.slice(i,i+190);
+        await guarded([...batch.map(erase),...batch.map(car=>({update:{name:root+'/retiredCars/'+idOf(car),fields:{retired:{booleanValue:true}}}}))]);
+      }
+      stage='verify';
+      const remaining=await inventory();
+      requireThat(!remaining.cars.length&&!remaining.other.length,409);
+      stage='profile';
+      // Keep the disabled identity visible for retries until the last database write succeeds.
+      await commit([{delete:profile?.name||profileName,currentDocument:{updateTime:lockedAt}},record()]);
+      stage='identity';
+      if(!retry)await request(accounts+'delete',{localId:uid},token);
+    }catch(error){
+      const failure=new AccessError(error instanceof AccessError?error.status:503);
+      failure.stage=stage;
+      throw failure;
     }
-    // Freeze first. A failed operation leaves a locked, retryable profile.
-    const lock=await commit([profileWrite('deleting',true),record()]);
-    const lockedAt=lock.writeResults?.[0]?.updateTime;
-    requireThat(lockedAt,502);
-    if(!retry) await request(accounts+'update',{localId:uid,disableUser:true},token);
-    const cars=await query('cars',['ownerId'],'ownerId',uid);
-    const notes=await query('notifications',['userId'],'userId',uid);
-    const pending=[...await query('transfers',['buyer'],'buyer',uid),...await query('transfers',['seller'],'seller',uid)];
-    const docs=[];
-    for(const car of cars) docs.push(...await query('invoices',['carId'],'carId',idOf(car)));
-    const writes=[...pending,...docs,...notes,...cars].map(d=>({delete:d.name,currentDocument:{updateTime:d.updateTime}}));
-    for(const car of cars) writes.push({update:{name:root+'/retiredCars/'+idOf(car),fields:{retired:{booleanValue:true}}},currentDocument:{exists:false}});
-    writes.push({delete:root+'/analysisLimits/'+hash(uid)});
-    requireThat(writes.length<=490,409);
-    await remove('autobook/'+(process.env.VERCEL_ENV==='production'?'live':'preview')+'/devices/'+hash(uid)+'.json');
-    if(live)await remove(ticketPath(uid));
-    if(writes.length) await commit(writes);
-    if(!retry) await request(accounts+'delete',{localId:uid},token);
-    await commit([{delete:profile.name,currentDocument:{updateTime:lockedAt}},record()]);
   }else{
     requireThat(!authUser.disabled && (!profile||!decode(profile).deleting),409);
     const when=Date.now();
@@ -287,5 +337,10 @@ export default async function manager(req,res){
     requireThat(req.body.action==='list' || allowed(req.body.action));
     const token=await serverToken();
     res.status(200).json(await handle(req.body,who.user.localId,token));
-  }catch(e){res.status(e instanceof AccessError?e.status:503).json({ok:false});}
+  }catch(e){
+    const status=e instanceof AccessError?e.status:503;
+    const stage=e instanceof AccessError?e.stage:undefined;
+    if(req.body?.action==='delete')console.warn('account-removal',stage||'validation',status);
+    res.status(status).json({ok:false,...(stage?{stage}:{})});
+  }
 }
