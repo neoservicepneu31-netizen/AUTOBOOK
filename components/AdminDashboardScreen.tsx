@@ -28,9 +28,11 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const [allUsers,setAllUsers]=useState<User[]>([]);
   const [allCars,setAllCars]=useState<Pick<Car,'id'|'name'|'ownerId'|'plate'|'initialKm'>[]>([]);
   const [allInvoices,setAllInvoices]=useState<Pick<Invoice,'carId'>[]>([]);
-  const [rights,setRights]=useState<{write:boolean;remove:boolean;assist?:boolean;garageAvailable?:boolean;profilesAvailable?:boolean;documentsAvailable?:boolean}>({write:false,remove:false});
+  const [rights,setRights]=useState<{write:boolean;remove:boolean;assist?:boolean;inbox?:boolean;garageAvailable?:boolean;profilesAvailable?:boolean;documentsAvailable?:boolean}>({write:false,remove:false});
   const help=rights.write||rights.assist;
-  const garages=rights.garageAvailable!==false, requests=rights.profilesAvailable!==false;
+  const garages=rights.garageAvailable!==false, requests=rights.inbox||rights.profilesAvailable!==false;
+  const thread=(u:User)=>(u as User & {ticket?:{question?:string;reply?:string;version?:string};legacy?:boolean}).ticket;
+  const context=(u:User)=>({version:thread(u)?.version,legacy:(u as User & {legacy?:boolean}).legacy===true});
   const documents=rights.documentsAvailable!==false;
   const blocked=(u:User)=>!!(u as User & {disabled?:boolean}).disabled;
   const missing=(u:User)=>(u as User & {hasProfile?:boolean}).hasProfile===false;
@@ -112,7 +114,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
     if(confirmation!==client.email || !window.confirm('Supprimer définitivement le compte de '+client.name+' ? Cette opération est irréversible.')) return;
     setIsSendingMails(true);
     try {
-      await cloud.manager('delete',{uid:client.id,email:confirmation,confirm:true});
+      await cloud.manager('delete',{uid:client.id,email:confirmation,confirm:true,confirmEmail:confirmation,confirmUid:client.id});
       setSelectedUser(null); onNotify('success','Compte supprimé','Suppression confirmée par le serveur.');
     } catch(e) {onNotify('error','Suppression non confirmée',e instanceof Error?e.message:'Contrôlez la fiche.');}
     finally {setIsSendingMails(false);onRefresh();}
@@ -168,14 +170,14 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   };
   
   const handleSendAppNotification = async (user: User) => {
-    if (!notificationData.title.trim() || !notificationData.message.trim()) return;
+    if (isSendingMails || !notificationData.title.trim() || !notificationData.message.trim()) return;
 
     setIsSendingMails(true);
     try {
-      await cloud.manager('notify',{uid:user.id,email:user.email, ...notificationData});
-      onNotify('success', 'Notification', `✅ Notification envoyée dans l'application à ${user.name}.`);
+      await cloud.manager('notify',{uid:user.id,email:user.email,...context(user), ...notificationData});
+      onNotify('success', 'Notification', `✅ Réponse enregistrée dans AutoBook pour ${user.name}.`);
       setNotificationData({ title: '', message: '', type: 'info' });
-      setIsNotificationModalOpen(false);
+      setIsNotificationModalOpen(false);onRefresh();
     } catch (error: any) {
       console.error("Notification error:", error);
       onNotify('error', 'Erreur', `❌ Erreur lors de l'envoi de la notification : ${error.message}`);
@@ -280,6 +282,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
            <button onClick={onRefresh} className="rounded-xl bg-white/10 p-3 text-white">Actualiser</button>
          </div>
          {cloudStatus==='online' && <>
+         {rights.inbox&&rights.profilesAvailable===false&&<p className="text-amber-300 text-sm mb-4">Les nouvelles demandes sont accessibles. Les anciennes demandes et les véhicules sont temporairement indisponibles.</p>}
          {!help && <p className="text-amber-300 text-sm mb-4">Mode consultation. Les envois et modifications sont désactivés.</p>}
          {activeTab === 'overview' && (
            <div className="space-y-6 animate-fade-in">
@@ -294,7 +297,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                    <div className="absolute top-2 right-2"><UserPlus size={12} className="text-nsp-primary" /></div>
                 </div>
                 <div className="relative bg-nsp-card border border-nsp-border p-5 rounded-2xl border-orange-500/30">
-                   <span className="text-orange-500 text-[11px] uppercase font-black mb-1 block">Aide à la connexion</span>
+                   <span className="text-orange-500 text-[11px] uppercase font-black mb-1 block">Assistance</span>
                    <div className="text-2xl font-black text-white">{requests?stats.resetRequests:'—'}</div>
                    <div className="absolute top-2 right-2"><KeyRound size={12} className="text-orange-500" /></div>
                 </div>
@@ -307,7 +310,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
               {stats.resetRequests > 0 && (
                 <div className="bg-orange-500/10 border border-orange-500/30 p-4 rounded-2xl animate-pulse">
                   <p className="text-orange-500 text-[10px] font-black uppercase tracking-widest flex items-center gap-2">
-                    <AlertCircle size={14} /> {stats.resetRequests} Demande(s) de réinitialisation en attente
+                    <AlertCircle size={14} /> {stats.resetRequests} demande(s) d’assistance en attente
                   </p>
                 </div>
               )}
@@ -401,7 +404,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
          {activeTab === 'requests' && (
             <div className="space-y-4 animate-fade-in">
               <h3 className="font-bold text-white">Aide à la connexion</h3>
-              <p className="text-sm text-gray-300">Demandes signalées depuis le garage ou par le gérant. Les erreurs de saisie et les liens demandés en autonomie restent privés.</p>
+              <p className="text-sm text-gray-300">Ouvre la fiche pour répondre. Le client retrouve ta réponse dans Mon compte → Assistance AutoBook.</p>
               {!requests && <p className="text-amber-300">Suivi indisponible. Actualisez la console.</p>}
               {requests && !infoRequests.length && <p className="text-white">Aucune demande en attente</p>}
               {infoRequests.map(u=><button key={u.id} onClick={()=>setSelectedUser(u)} className="block rounded-xl bg-nsp-card p-4 text-left w-full text-white">{u.name} · {privateEmail(u.email)} →</button>)}
@@ -513,11 +516,13 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
                <div className="space-y-3">
                   {(!help||blocked(selectedUser)) && <p className="text-sm text-amber-300">Consultation uniquement</p>}
-                  {help&&missing(selectedUser)&&!blocked(selectedUser)&&<p className="text-sm text-amber-300">Inscription sans profil de garage. Seul le lien de réinitialisation est disponible.</p>}
+                  {thread(selectedUser)?.question&&<div className="p-4 rounded-xl bg-white/10 break-words whitespace-pre-wrap text-white"><strong>Demande du client</strong><p>{thread(selectedUser)?.question}</p></div>}
+                  {thread(selectedUser)?.reply&&<p className="text-green-300 break-words">Dernière réponse · {thread(selectedUser)?.reply}</p>}
+                  {help&&!rights.inbox&&missing(selectedUser)&&!blocked(selectedUser)&&<p className="text-sm text-amber-300">Inscription sans profil de garage. Seul le lien de réinitialisation est disponible.</p>}
                   <fieldset disabled={!help||blocked(selectedUser)} className="space-y-3 disabled:opacity-60">
                   <p className="text-sm text-gray-300">Pour un compte Google, conseillez « Continuer avec Google ». Le lien concerne uniquement le mot de passe AutoBook. Ne lui demandez ni code, ni lien, ni document par e-mail.</p>
-                  <button disabled={missing(selectedUser)} className="w-full rounded-xl bg-white/10 p-4 text-sm text-white" onClick={async()=>{
-                    try {await cloud.manager('support',{uid:selectedUser.id,email:selectedUser.email,pending:!selectedUser.passwordResetRequested});onRefresh();}
+                  <button disabled={!rights.inbox&&missing(selectedUser)} className="w-full rounded-xl bg-white/10 p-4 text-sm text-white" onClick={async()=>{
+                    try {await cloud.manager('support',{uid:selectedUser.id,email:selectedUser.email,...context(selectedUser),pending:!selectedUser.passwordResetRequested});onRefresh();}
                     catch {onNotify('error','Suivi','Modification non confirmée.');}
                   }}>{selectedUser.passwordResetRequested?'Clôturer la demande':'Ouvrir une demande de support'}</button>
                   <button onClick={() => handleResetPassword(selectedUser)} className="w-full bg-orange-500 text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
@@ -526,8 +531,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                   {rights.write && <button onClick={() => setIsMessageModalOpen(true)} className="w-full bg-nsp-primary text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <Send size={16} /> Envoyer un message / Question
                   </button>}
-                  <button disabled={missing(selectedUser)} onClick={() => setIsNotificationModalOpen(true)} className="w-full bg-nsp-success text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
-                    <BellRing size={16} /> Alerte Application (Garage)
+                  <button disabled={!rights.inbox&&missing(selectedUser)} onClick={() => {setNotificationData({type:'info',title:'Assistance AutoBook',message:''});setIsNotificationModalOpen(true)}} className="w-full bg-nsp-success text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
+                    <BellRing size={16} /> Répondre au client
                   </button>
                   {rights.write && <button onClick={() => handleInvitationMail(selectedUser)} className="w-full bg-nsp-input text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <Mail size={16} /> Envoyer mail d'invitation
@@ -545,7 +550,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
       )}
 
       {isMessageModalOpen && selectedUser && (
-        <div className="fixed inset-0 z-[200] bg-black/95 backdrop-blur-xl flex items-center justify-center p-6 animate-fade-in">
+        <div className="fixed inset-0 z-[200] bg-black/95 overflow-y-auto flex items-start justify-center p-4 animate-fade-in">
           <div className="bg-nsp-card border border-nsp-border w-full max-w-md rounded-[2.5rem] p-8 shadow-2xl">
             <h3 className="text-white font-black text-xs uppercase tracking-widest mb-6 flex items-center gap-3">
               <Send size={18} className="text-nsp-primary" /> Message à {selectedUser.name}
@@ -575,26 +580,26 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
       )}
 
       {isNotificationModalOpen && selectedUser && (
-        <div className="fixed inset-0 z-[200] bg-black/95 backdrop-blur-xl flex items-center justify-center p-6 animate-fade-in">
+        <div className="fixed inset-0 z-[200] bg-black/95 overflow-y-auto flex items-start justify-center p-4 animate-fade-in">
           <div className="bg-nsp-card border border-nsp-border w-full max-w-md rounded-[2.5rem] p-8 shadow-2xl">
             <h3 className="text-white font-black text-xs uppercase tracking-widest mb-6 flex items-center gap-3">
-              <BellRing size={18} className="text-nsp-success" /> Alerte Garage pour {selectedUser.name}
+              <BellRing size={18} className="text-nsp-success" /> Répondre à {selectedUser.name}
             </h3>
             
             <div className="space-y-4 mb-6">
               <div>
-                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Titre de l'alerte</label>
+                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Objet</label>
                 <input 
                   type="text" 
                   className="w-full bg-nsp-input border border-white/10 rounded-xl p-3 text-white text-xs font-bold outline-none focus:border-nsp-success/50"
                   placeholder="Ex: Entretien requis"
-                  value={notificationData.title}
+                  maxLength={149} value={notificationData.title}
                   onChange={(e) => setNotificationData({...notificationData, title: e.target.value})}
                 />
               </div>
               
-              <div>
-                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Type d'alerte</label>
+              <div hidden={rights.inbox}>
+                <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Type de message</label>
                 <div className="flex gap-2">
                   {['info', 'warning', 'error', 'success'].map(type => (
                     <button 
@@ -612,7 +617,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 <label className="text-gray-300 text-[11px] font-black uppercase mb-1 block">Message</label>
                 <textarea
                   className="w-full bg-nsp-input border border-white/10 rounded-xl p-3 text-white text-xs font-bold min-h-[100px] outline-none focus:border-nsp-success/50"
-                  placeholder="Expliquez ce que le client doit faire..."
+                  maxLength={800} placeholder="Écris ta réponse sans demander de code ni de mot de passe."
                   value={notificationData.message}
                   onChange={(e) => setNotificationData({...notificationData, message: e.target.value})}
                 />
@@ -627,10 +632,10 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 Annuler
               </button>
               <button
-                onClick={() => handleSendAppNotification(selectedUser)}
+                disabled={isSendingMails||!notificationData.title.trim()||!notificationData.message.trim()} onClick={() => handleSendAppNotification(selectedUser)}
                 className="flex-1 bg-nsp-success text-white py-4 rounded-xl font-black text-[10px] uppercase shadow-lg shadow-nsp-success/20"
               >
-                Envoyer Alerte
+                Envoyer la réponse
               </button>
             </div>
           </div>
