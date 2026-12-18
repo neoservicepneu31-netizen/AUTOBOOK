@@ -190,7 +190,7 @@ async function productionFixture(fn){
   const before={...process.env};
   try{
     Object.assign(process.env,{VERCEL_ENV:'production',AUTOBOOK_PRODUCTION_PROJECT:root.split('/')[1],
-      AUTOBOOK_MANAGER_EMAIL:'boss@example.invalid',AUTOBOOK_MANAGER_WRITES:'off',BLOB_READ_WRITE_TOKEN:'',AUTOBOOK_ALLOW_DELETE:'off'});
+      AUTOBOOK_MANAGER_EMAIL:'boss@example.invalid',AUTOBOOK_MANAGER_WRITES:'off',BLOB_READ_WRITE_TOKEN:'',BLOB_STORE_ID:'',AUTOBOOK_ALLOW_DELETE:'off'});
     const calls=[],fallback=backend(calls);
     const mock=async(url,body,token,method)=>{
       if(url.includes('accounts:batchGet?')){
@@ -282,4 +282,23 @@ test('suppression Pro interdite sans les deux confirmations et sur le compte gé
     await assert.rejects(handle({...base,action:'delete',confirm:true,...change},'boss','mock',mock,async()=>assert.fail()));
   }
   assert.ok(!calls.some(c=>c.url.endsWith(':commit')||c.url.endsWith(':delete')));
+}));
+
+test('stockage privé par OIDC, suppression simulée du seul client sélectionné',()=>productionFixture(async(mock,calls)=>{
+  process.env.BLOB_STORE_ID='fixture';
+  process.env.AUTOBOOK_ALLOW_DELETE='enabled';
+  const store=inboxMock(),removed=[];
+  const request=async(url,...args)=>url.includes('/cars?')?{documents:records.cars}:mock(url,...args);
+  const api=input=>handle(input,'boss','mock',request,async path=>removed.push(path),store);
+  const data=await api({action:'list'});
+  assert.equal(data.rights.remove,true);
+  assert.equal(data.rights.inbox,true);
+  assert.equal(data.rights.write,false);
+  const deletion={...base,action:'delete',confirm:true,confirmEmail:email,confirmUid:base.uid};
+  await assert.rejects(handle(deletion,'boss','mock',request,async()=>assert.fail(),{read:async()=>{throw Error('offline')}}));
+  assert.ok(!calls.some(c=>c.url.endsWith(':commit')));
+  await api(deletion);
+  assert.equal(removed.length,2);
+  assert.deepEqual(calls.find(c=>c.url.endsWith('accounts:update')).body,{localId:'client',disableUser:true});
+  assert.deepEqual(calls.find(c=>c.url.endsWith('accounts:delete')).body,{localId:'client'});
 }));
