@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import manager,{handle,clientOnly} from '../api/manager.js';
+import manager,{handle,clientOnly,ticket} from '../api/manager.js';
 import {root} from '../services/backend.js';
 import analysis from '../api/analysis.js';
 import {authorize,identity} from '../services/identity.js';
@@ -190,7 +190,7 @@ async function productionFixture(fn){
   const before={...process.env};
   try{
     Object.assign(process.env,{VERCEL_ENV:'production',AUTOBOOK_PRODUCTION_PROJECT:root.split('/')[1],
-      AUTOBOOK_MANAGER_EMAIL:'boss@example.invalid',AUTOBOOK_MANAGER_WRITES:'off'});
+      AUTOBOOK_MANAGER_EMAIL:'boss@example.invalid',AUTOBOOK_MANAGER_WRITES:'off',BLOB_READ_WRITE_TOKEN:'',AUTOBOOK_ALLOW_DELETE:'off'});
     const calls=[],fallback=backend(calls);
     const mock=async(url,body,token,method)=>{
       if(url.includes('accounts:batchGet?')){
@@ -236,4 +236,50 @@ test('profils indisponibles ou annuaire en boucle',()=>productionFixture(async m
   assert.equal(data.users.length,2);
   assert.equal(data.rights.assist,false);
   await assert.rejects(handle({action:'list'},'boss','mock',async()=>({nextPageToken:'loop'})),{status:502});
+}));
+
+function inboxMock(){
+  const rows=new Map();
+  return {
+    read:async uid=>rows.get(uid),
+    async write(uid,data,etag){
+      assert.equal(etag,rows.get(uid)?.etag);
+      rows.set(uid,{data,etag:String(Number(etag||0)+1)});
+    },
+    async index(users){for(const u of users)u.ticket=(await ticket(u.id,{action:'myTicket'},this)).ticket}
+  };
+}
+test('assistance privée avec Firestore hors ligne, réponse et clôture sans fuite',()=>productionFixture(async(mock,calls)=>{
+  process.env.BLOB_READ_WRITE_TOKEN='mock';
+  const store=inboxMock();
+  const api=input=>handle(input,'boss','mock',async(url,...args)=>{
+    if(url.includes('firestore.googleapis.com'))throw Error('offline');
+    return mock(url,...args);
+  },async()=>assert.fail(),store);
+  const {ticket:t}=await ticket('client',{action:'ask',message:'Question test'},store);
+  assert.equal((await ticket('new',{action:'myTicket'},store)).ticket,null);
+  await assert.rejects(ticket('boss',{action:'ask',message:'test'},store));
+  const result=await api({action:'list'});
+  assert.equal(result.rights.assist,true);assert.equal(result.rights.remove,false);
+  assert.equal(result.users[0].ticket.question,'Question test');
+  assert.equal(result.users[0].passwordResetRequested,true);
+  const reply={...base,action:'notify',title:'Assistance',message:'Réponse test',version:t.version};
+  await assert.rejects(api({...reply,email:'wrong@example.invalid'}));
+  await api(reply);
+  await assert.rejects(api(reply),{status:409});
+  const read=(await ticket('client',{action:'myTicket'},store)).ticket;
+  assert.equal(read.pending,false);
+  assert.ok(read.reply.includes('Réponse test'));
+  await api({...base,action:'reset'});
+  await assert.rejects(api({...base,action:'reset'}),{status:429});
+  assert.equal(calls.filter(c=>c.url.includes('sendOobCode')).length,1);
+  assert.deepEqual((await ticket('client',{action:'myTicket'},store)).ticket,read);
+}));
+test('suppression Pro interdite sans les deux confirmations et sur le compte gérant',()=>productionFixture(async(mock,calls)=>{
+  process.env.BLOB_READ_WRITE_TOKEN='mock';
+  process.env.AUTOBOOK_ALLOW_DELETE='enabled';
+  for(const change of [{},{confirmEmail:email},{confirmUid:'client',confirmEmail:'wrong'},{uid:'boss',confirmUid:'boss',confirmEmail:email}]){
+    await assert.rejects(handle({...base,action:'delete',confirm:true,...change},'boss','mock',mock,async()=>assert.fail()));
+  }
+  assert.ok(!calls.some(c=>c.url.endsWith(':commit')||c.url.endsWith(':delete')));
 }));
