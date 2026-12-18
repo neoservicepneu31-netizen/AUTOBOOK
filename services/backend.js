@@ -30,14 +30,22 @@ export async function serverToken(){
   return token;
 }
 export async function call(url,body,bearer,method='POST'){
-  const r=await fetch(url,{method,headers:{'Content-Type':'application/json',...(bearer?{Authorization:'Bearer '+bearer}:{})},
+  const database=root.slice(0,-'/documents'.length);
+  const firestore=url.startsWith(fs+'/')||url.startsWith(fs+':');
+  const routing=firestore?{'google-cloud-resource-prefix':database,
+    'x-goog-request-params':'database='+encodeURIComponent(database)}:{};
+  const r=await fetch(url,{method,headers:{'Content-Type':'application/json',...routing,...(bearer?{Authorization:'Bearer '+bearer}:{})},
     redirect:'error',signal:AbortSignal.timeout(12000),body:body===undefined?undefined:JSON.stringify(body)});
-  if(!r.ok && method==='GET' && url.startsWith(fs+'/') && url.includes('mask.fieldPaths=')){
+  if(!r.ok && firestore){
     // Only allow technical codes. Never log queries, credentials, IDs or customer data.
     const detail=await r.json().catch(()=>null);
     const reason=detail?.error?.details?.find(d=>d?.reason)?.reason;
     const safe=value=>/^[A-Z_]{1,60}$/.test(value||'')?value:'UNKNOWN';
-    console.warn('dashboard-read',r.status,safe(detail?.error?.status),safe(reason));
+    const message=String(detail?.error?.message||'');
+    const cause=message.match(/\bdatastore\.(entities|databases)\.(get|list|create|update|delete|getMetadata)\b/)?.[0]
+      || (/insufficient permissions/i.test(message)?'INSUFFICIENT':/disabled/i.test(message)?'DISABLED':/app.?check/i.test(message)?'APP_CHECK':/scope/i.test(message)?'SCOPE':'OTHER');
+    const op=url.startsWith(fs+':')?url.slice(fs.length+1):method;
+    console.warn('firestore-status',/^(GET|batchGet|commit|runQuery)$/.test(op)?op:'OTHER',r.status,safe(detail?.error?.status),safe(reason),cause);
   }
   requireThat(r.ok,[404,409,412].includes(r.status)?409:502);
   return r.json();
