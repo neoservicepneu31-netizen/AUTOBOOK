@@ -15,6 +15,55 @@ export function clientOnly(uid,member,email,actor){
   requireThat(uidOK(uid) && actor!==uid && !managers().includes(uid) && member.role==='user');
   requireThat(typeof email==='string' && member.email===email && /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(email),409);
 }
+const production=()=>enabled() && process.env.VERCEL_ENV==='production';
+const assist=action=>['reset','support','notify'].includes(action);
+const allowed=action=>production()?assist(action):process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
+const managerEmail=email=>email?.toLowerCase()===process.env.AUTOBOOK_MANAGER_EMAIL?.trim().toLowerCase();
+
+async function profilesFor(ids,request,token){
+  const found=new Map();
+  for(let i=0;i<ids.length;i+=50){
+    const documents=ids.slice(i,i+50).map(id=>root+'/users/'+id);
+    const rows=await request(fs+':batchGet',{documents,mask:{fieldPaths:[...basic,'deleting']}},token);
+    requireThat(Array.isArray(rows)&&rows.length===documents.length,502);
+    for(const name of documents){
+      const row=rows.find(r=>r?.found?.name===name||r?.missing===name);
+      requireThat(row&&!row.error,502);
+      if(row.found)found.set(idOf(row.found),row.found);
+    }
+  }
+  return found;
+}
+
+export async function directory(actor,request,token){
+  const byId=new Map(),seen=new Set();
+  const params=new URLSearchParams({maxResults:'500',fields:'nextPageToken,users(localId,email,displayName,createdAt,disabled)'});
+  for(;;){
+    const page=await request(accounts+'batchGet?'+params,undefined,token,'GET');
+    requireThat(page&&!page.error&&Array.isArray(page.users??[]),502);
+    for(const {localId:id,email,displayName,createdAt,disabled} of page.users||[]){
+      if(!uidOK(id)||actor===id||managers().includes(id)||!email||managerEmail(email))continue;
+      const date=new Date(Number(createdAt));
+      byId.set(id,{id,email,name:displayName,createdAt:isNaN(+date)?undefined:date.toISOString(),disabled:!!disabled});
+    }
+    if(!page.nextPageToken)break;
+    requireThat(typeof page.nextPageToken==='string'&&!seen.has(page.nextPageToken),502);
+    seen.add(page.nextPageToken);
+    params.set('nextPageToken',page.nextPageToken);
+  }
+  const profiles=await profilesFor([...byId.keys()],request,token).catch(()=>null);
+  const users=[];
+  for(const u of byId.values()){
+    const doc=profiles?.get(u.id),data=doc&&decode(doc);
+    if(data?.role && data.role!=='user')continue;
+    const matched=data?.role==='user'&&data.email===u.email&&!data.deleting;
+    users.push({...u,role:'user',name:String((matched&&data.name)||u.name||'Sans nom'),
+      hasProfile:!!matched,disabled:u.disabled||!!(doc&&!matched),
+      passwordResetRequested:!!matched&&data.passwordResetRequested===true});
+  }
+  return {users,profilesAvailable:!!profiles};
+}
+
 export async function handle(input,actor,token,request=call,remove=del){
   const {action,uid,email}=input;
   const query=async (collectionId,keys,field,value)=>{
@@ -40,23 +89,34 @@ export async function handle(input,actor,token,request=call,remove=del){
         params.set('pageToken',page.nextPageToken);
       }
     };
-    const [profiles,vehicles,documents]=await Promise.all([list('users',basic),list('cars',['ownerId','name','plate','initialKm']),list('invoices',['carId'])]);
-    const users=profiles.map(d=>({...decode(d),id:idOf(d)})).filter(u=>u.role==='user' && !managers().includes(u.id))
+    const live=production();
+    const [directoryData,vehicles,documents]=await Promise.all([
+      live?directory(actor,request,token):list('users',basic),
+      list('cars',['ownerId','name','plate','initialKm']).catch(e=>{if(!live)throw e;return null}),
+      list('invoices',['carId']).catch(e=>{if(!live)throw e;return null})
+    ]);
+    const users=live?directoryData.users:directoryData.map(d=>({...decode(d),id:idOf(d)})).filter(u=>u.role==='user' && !managers().includes(u.id))
       .map(u=>({id:u.id,name:String(u.name||'Sans nom'),email:String(u.email||''),createdAt:u.createdAt,passwordResetRequested:u.passwordResetRequested===true,role:'user'}));
     const ids=new Set(users.map(u=>u.id));
-    const cars=vehicles.map(d=>{const f=decode(d);return {id:idOf(d),ownerId:f.ownerId,name:String(f.name||'Véhicule'),plate:String(f.plate||''),initialKm:Number(f.initialKm)||0}}).filter(c=>ids.has(c.ownerId));
+    const cars=(vehicles||[]).map(d=>{const f=decode(d);return {id:idOf(d),ownerId:f.ownerId,name:String(f.name||'Véhicule'),plate:String(f.plate||''),initialKm:Number(f.initialKm)||0}}).filter(c=>ids.has(c.ownerId));
     const owned=new Set(cars.map(c=>c.id));
-    const invoices=documents.map(d=>({carId:decode(d).carId})).filter(i=>owned.has(i.carId));
+    const invoices=(documents||[]).map(d=>({carId:decode(d).carId})).filter(i=>owned.has(i.carId));
+    if(live)return {users,cars,invoices,rights:{write:false,remove:false,assist:directoryData.profilesAvailable,
+      profilesAvailable:directoryData.profilesAvailable,garageAvailable:!!vehicles,documentsAvailable:!!documents}};
     const write=enabled() && process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
     return {users,cars,invoices,rights:{write,remove:!!(write && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN)}};
   }
   requireThat(['mail','reset','notify','support','delete'].includes(action) && uidOK(uid),400);
-  requireThat(process.env.AUTOBOOK_MANAGER_WRITES==='enabled');
-  const profile=await request(fs+'/users/'+uid,undefined,token,'GET');
-  clientOnly(uid,decode(profile),email,actor);
+  requireThat(allowed(action));
+  const live=production();
+  if(live)requireThat(!managerEmail(email)&&uid!==actor&&!managers().includes(uid));
+  const profile=live?(await profilesFor([uid],request,token)).get(uid):await request(fs+'/users/'+uid,undefined,token,'GET');
+  requireThat(profile || (live&&action==='reset'),409);
+  clientOnly(uid,profile?decode(profile):{email,role:'user'},email,actor);
   const authUser=(await request(accounts+'lookup',{localId:[uid]},token)).users?.[0];
   const retry=action==='delete' && decode(profile).deleting===true && !authUser;
   requireThat(retry || (authUser?.localId===uid && authUser.email===email),409);
+  if(live)requireThat(!authUser.disabled&&(!profile||!decode(profile).deleting),409);
   const commit=writes=>request(fs+':commit',{writes},token);
   const record=()=>({update:{name:root+'/managerEvents/'+randomUUID(),fields:{
     manager:str(hash(actor)),target:str(hash(uid)),action:str(action),date:str(new Date().toISOString())}},currentDocument:{exists:false}});
@@ -89,7 +149,7 @@ export async function handle(input,actor,token,request=call,remove=del){
     if(!retry) await request(accounts+'delete',{localId:uid},token);
     await commit([{delete:profile.name,currentDocument:{updateTime:lockedAt}},record()]);
   }else{
-    requireThat(!authUser.disabled && !decode(profile).deleting,409);
+    requireThat(!authUser.disabled && (!profile||!decode(profile).deleting),409);
     const when=Date.now();
     const key=root+'/managerLimits/'+hash(uid+':'+action);
     const lock=await request(fs+':batchGet',{documents:[key]},token);
@@ -122,7 +182,7 @@ export default async function manager(req,res){
       return res.status(200).json({authorized:true});
     }
 
-    requireThat(req.body.action==='list' || process.env.AUTOBOOK_MANAGER_WRITES==='enabled');
+    requireThat(req.body.action==='list' || allowed(req.body.action));
     const token=await serverToken();
     res.status(200).json(await handle(req.body,who.user.localId,token));
   }catch(e){res.status(e instanceof AccessError?e.status:503).json({ok:false});}
