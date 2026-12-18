@@ -8,6 +8,9 @@ import vm from 'node:vm';
 const source=readFileSync('services/cloudService.ts','utf8');
 const code=ts.transpile(source.slice(source.indexOf('class CloudConnector'),source.indexOf('export const cloud =')), {target:ts.ScriptTarget.ES2022});
 for(const [scenario,pro,existing,allowed,expected] of [
+  ['limite de lecture',false,true,false,'quota'],
+  ['profil en suppression',false,true,false,'blocked'],
+  ['réseau indisponible',false,true,false,'offline'],
   ['nouveau client',false,false,false,'user'],
   ['client connu avec rôle ancien',false,true,true,'user'],
   ['gérant autorisé',true,true,true,'admin'],
@@ -28,7 +31,14 @@ for(const [scenario,pro,existing,allowed,expected] of [
       getRedirectResult:async()=>{events.push('return');return auth.currentUser?{user}:null},
       signOut:async()=>{auth.currentUser=null},
       onAuthStateChanged:(_,fn)=>{listener=fn},
-      db:{},doc:()=>0,getDoc:async()=>({exists:()=>existing,data:()=>({role:'admin'})})};
+      db:{},config:{firestoreDatabaseId:'test'},getLiteDb:()=>0,remoteDoc:(_,c,id)=>[c,id],
+      readRemote:async path=>{
+        events.push('read');
+        assert.deepEqual(path,['users',user.uid]);
+        if(expected==='quota')throw {code:'resource-exhausted'};
+        if(expected==='offline')throw {code:'unavailable'};
+        return {exists:()=>existing,data:()=>({role:'admin',deleting:expected==='blocked'})};
+      }};
     const load=()=>vm.runInNewContext(code+';CloudConnector.getInstance()', {...mock});
     const login=load();
     await login.prepareSession(true,pro);
@@ -39,8 +49,11 @@ for(const [scenario,pro,existing,allowed,expected] of [
     auth.currentUser=expected==='cancelled'?null:user;
     app.onAuthStateChanged((u,error)=>{profile=u;issue=error;events.push('screen')});
     await listener(auth.currentUser);
-    assert.deepEqual(events,[pro?'session':'local','redirect','return',...(pro?['manager']:expected==='user'&&!existing?['created']:[]),'screen']);
-    if(expected==='denied'||expected==='cancelled'){
+    assert.deepEqual(events,[pro?'session':'local','redirect','return',...(!pro&&expected!=='cancelled'?['read']:[]),...(pro?['manager']:expected==='user'&&!existing?['created']:[]),'screen']);
+    if(expected!=='user'&&expected!=='admin'){
+      if(expected==='quota')assert.match(issue,/limite de lecture/);
+      if(expected==='blocked')assert.match(issue,/refusé/);
+      if(expected==='offline')assert.match(issue,/temporairement/);
       assert.equal(auth.currentUser,null);assert.equal(profile,null);assert.ok(issue);
     }else assert.equal(profile.role,expected);
   });
