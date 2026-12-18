@@ -14,8 +14,6 @@ import {
   deleteDoc,
   Timestamp,
   limit,
-  getDoc,
-  getDocFromServer,
   updateDoc, getDocsFromServer,
   writeBatch
 } from 'firebase/firestore';
@@ -169,23 +167,9 @@ class CloudConnector {
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
       const firebaseUser = userCredential.user;
       
-      // Récupérer les infos additionnelles du profil dans Firestore
-      const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
-      if (userDoc.exists()) {
-        const userData = userDoc.data() as User;
-        return { ...userData, id: firebaseUser.uid, role:'user' } as User;
-      } else {
-        // Créer un profil par défaut si inexistant (cas rare)
-        const newUser: User = {
-          id: firebaseUser.uid,
-          email: firebaseUser.email || email,
-          name: firebaseUser.displayName || email.split('@')[0],
-          role: 'user',
-          createdAt: new Date().toISOString()
-        };
-        await this.syncUser({...newUser,role:'user',isValidated:false});
-        return newUser;
-      }
+      // Only the auth observer loads the profile and opens the garage.
+      return {id:firebaseUser.uid, email:firebaseUser.email || email.trim(),
+        name:firebaseUser.displayName || '', role:'user'};
     } catch (e: any) {
       console.error("Login Error:");
       throw e;
@@ -299,10 +283,13 @@ class CloudConnector {
             callback({id:firebaseUser.uid,role:'user',name:'',email:firebaseUser.email||''});
             return;
           }
-          const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
+          // Lite reads once from the server and preserves quota errors without stream retries.
+          const server = getLiteDb(db.app, config.firestoreDatabaseId);
+          const userDoc = await readRemote(remoteDoc(server, "users", firebaseUser.uid));
           if (auth.currentUser?.uid!==firebaseUser.uid) return;
           if (userDoc.exists()) {
-            const userData = userDoc.data() as User;
+            const userData = userDoc.data() as User & {deleting?:boolean};
+            if(userData.deleting) throw Object.assign(new Error(),{code:'permission-denied'});
             const role = 'user';
             if(auth.currentUser?.uid===firebaseUser.uid)callback({ ...userData, id: firebaseUser.uid, role } as User);
           } else {
@@ -311,8 +298,8 @@ class CloudConnector {
               name:(firebaseUser.displayName?.trim()||firebaseUser.email?.split('@')[0]||'Utilisateur').slice(0,99),
               role:'user',createdAt:new Date().toISOString(),isValidated:false
             };
-            // Finish creating a first Google profile before reading its garage.
-            if((await firebaseUser.getIdTokenResult()).signInProvider==='google.com'){
+            // A verified password account may also have an interrupted registration.
+            if(['google.com','password'].includes((await firebaseUser.getIdTokenResult()).signInProvider)){
               if(auth.currentUser!==firebaseUser)return;
               await this.syncUser(profile);
             }
@@ -320,7 +307,15 @@ class CloudConnector {
           }
         } catch (e) {
           console.error("Auth State Change Error:");
-          if(auth.currentUser?.uid===firebaseUser.uid)callback(null,"Profil indisponible. Vérifiez le réseau puis rechargez AutoBook.");
+          if(auth.currentUser!==firebaseUser)return;
+          const code=(e as {code?:string})?.code;
+          const message=code==='resource-exhausted'
+            ? 'Connexion réussie. La limite de lecture du service est atteinte. Réessayez plus tard, sans changer de mot de passe.'
+            : code==='permission-denied'
+            ? 'Accès au profil refusé. Contactez l’assistance AutoBook.'
+            : 'Connexion réussie. Profil temporairement indisponible. Réessayez plus tard.';
+          await signOut(auth).catch(()=>{});
+          if(!auth.currentUser || auth.currentUser===firebaseUser)callback(null,message);
         }
       } else {
         callback(null);
