@@ -34,6 +34,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const thread=(u:User)=>(u as User & {ticket?:{question?:string;reply?:string;version?:string};legacy?:boolean}).ticket;
   const context=(u:User)=>({version:thread(u)?.version,legacy:(u as User & {legacy?:boolean}).legacy===true});
   const documents=rights.documentsAvailable!==false;
+  const interrupted=(u:User)=>!!(u as User & {deleting?:boolean}).deleting;
   const blocked=(u:User)=>!!(u as User & {disabled?:boolean}).disabled;
   const missing=(u:User)=>(u as User & {hasProfile?:boolean}).hasProfile===false;
   const [refresh,setRefresh]=useState(0);
@@ -110,12 +111,13 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   },[reveal]);
 
   const removeAccount=async (client:User)=>{
+    if(isSendingMails)return;
     const confirmation=window.prompt('Suppression définitive du compte, des véhicules, factures et rappels. Pour confirmer, recopiez exactement '+client.email);
-    if(confirmation!==client.email || !window.confirm('Supprimer définitivement le compte de '+client.name+' ? Cette opération est irréversible.')) return;
+    if(!confirmation||confirmation.trim()!==client.email || !window.confirm('Supprimer définitivement le compte de '+client.name+' ? Cette opération est irréversible.')) return;
     setIsSendingMails(true);
     try {
-      await cloud.manager('delete',{uid:client.id,email:confirmation,confirm:true,confirmEmail:confirmation,confirmUid:client.id});
-      setSelectedUser(null); onNotify('success','Compte supprimé','Suppression confirmée par le serveur.');
+      await cloud.manager('delete',{uid:client.id,email:client.email,confirm:true,confirmEmail:client.email,confirmUid:client.id});
+      setSelectedUser(null); onNotify('success','Compte supprimé','Le client peut se réinscrire avec la même adresse et un garage vide.');
     } catch(e) {onNotify('error','Suppression non confirmée',e instanceof Error?e.message:'Contrôlez la fiche.');}
     finally {setIsSendingMails(false);onRefresh();}
   };
@@ -539,9 +541,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                   </button>}
                   </fieldset>
                   {rights.remove && <details className="mt-8 border-t border-red-900 pt-5">
-                    <summary className="cursor-pointer text-red-300">Gestion définitive du compte</summary>
+                    <summary className="cursor-pointer text-red-300">{interrupted(selectedUser)?'Compte désactivé · Reprendre la suppression':'Gestion définitive du compte'}</summary>
                     <p className="py-3 text-sm text-gray-300">Pour un oubli de mot de passe, utilisez le lien de réinitialisation. La suppression nécessite une connexion Google de moins de cinq minutes.</p>
-                    <button className="rounded-xl border border-red-600 p-3 text-red-300" onClick={()=>removeAccount(selectedUser)}>Supprimer le compte et ses données</button>
+                    <button className="rounded-xl border border-red-600 p-3 text-red-300" disabled={isSendingMails} onClick={()=>removeAccount(selectedUser)}>{interrupted(selectedUser)?'Terminer la suppression définitive':'Supprimer le compte et ses données'}</button>
                   </details>}
                </div>
             </div>
