@@ -185,3 +185,55 @@ test('refuser les résultats partiels si pagination invalide ou accès refusé',
     await assert.rejects(handle({action:'list'},'boss','mock',async()=>page),{status:502});
   }
 });
+
+async function productionFixture(fn){
+  const before={...process.env};
+  try{
+    Object.assign(process.env,{VERCEL_ENV:'production',AUTOBOOK_PRODUCTION_PROJECT:root.split('/')[1],
+      AUTOBOOK_MANAGER_EMAIL:'boss@example.invalid',AUTOBOOK_MANAGER_WRITES:'off'});
+    const calls=[],fallback=backend(calls);
+    const mock=async(url,body,token,method)=>{
+      if(url.includes('accounts:batchGet?')){
+        assert.equal(method,'GET');
+        const params=new URL(url).searchParams;
+        if(!params.has('nextPageToken'))return {users:[{localId:'boss',email:'boss@example.invalid'},
+          {localId:'client',email,createdAt:'1700000000000',passwordHash:'private'}],nextPageToken:'a+b'};
+        assert.equal(params.get('nextPageToken'),'a+b');
+        return {users:[{localId:'new',email:'new@example.invalid'}]};
+      }
+      if(url.endsWith(':batchGet')&&body.mask)return body.documents.map(name=>name.endsWith('/client')?
+        {found:{...records.users[0],name}}:{missing:name}).reverse();
+      if(url.includes('/cars?'))throw Error('offline');
+      return fallback(url,body);
+    };
+    await fn(mock,calls);
+  }finally{process.env=before}
+}
+test('annuaire paginé, inscription sans profil, gérant exclu et véhicules indisponibles',()=>productionFixture(async mock=>{
+  const data=await handle({action:'list'},'boss','mock',mock);
+  assert.deepEqual(data.users.map(u=>[u.id,u.hasProfile]),[['client',true],['new',false]]);
+  assert.equal(data.rights.garageAvailable,false);
+  assert.equal(data.rights.assist,true);
+  assert.equal(data.rights.remove,false);
+  assert.ok(!JSON.stringify(data).includes('private'));
+}));
+test('assistance limitée au suivi, notification et lien contrôlé',()=>productionFixture(async(mock,calls)=>{
+  for(const action of ['delete','mail'])await assert.rejects(handle({...base,action},'boss','mock',mock),{status:403});
+  for(const input of [{uid:'boss'},{email:'wrong@example.invalid'},{uid:'new',email:'new@example.invalid'}])
+    await assert.rejects(handle({...base,action:'reset',...input},'boss','mock',mock));
+  assert.ok(!calls.some(c=>c.url.includes('sendOobCode')));
+  for(const pending of [true,false])await handle({...base,action:'support',pending},'boss','mock',mock);
+  await handle({...base,action:'notify',type:'info',title:'Test',message:'Test'},'boss','mock',mock);
+  await handle({...base,action:'reset'},'boss','mock',mock);
+  assert.equal(calls.filter(c=>c.url.endsWith(':commit')).length,4);
+  assert.deepEqual(calls.at(-1).body,{requestType:'PASSWORD_RESET',email});
+}));
+test('profils indisponibles ou annuaire en boucle',()=>productionFixture(async mock=>{
+  const data=await handle({action:'list'},'boss','mock',async(url,...args)=>{
+    if(url.endsWith(':batchGet'))throw Error('offline');
+    return mock(url,...args);
+  });
+  assert.equal(data.users.length,2);
+  assert.equal(data.rights.assist,false);
+  await assert.rejects(handle({action:'list'},'boss','mock',async()=>({nextPageToken:'loop'})),{status:502});
+}));
