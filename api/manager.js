@@ -17,7 +17,9 @@ export function clientOnly(uid,member,email,actor){
 }
 const production=()=>enabled() && process.env.VERCEL_ENV==='production';
 const assist=action=>['reset','support','notify'].includes(action);
-const removable=()=>process.env.AUTOBOOK_ALLOW_DELETE==='enabled'&&!!process.env.BLOB_READ_WRITE_TOKEN;
+// Same private store and OIDC authentication as services/pushServer.js.
+const hasStorage=()=>!!(process.env.BLOB_READ_WRITE_TOKEN||process.env.BLOB_STORE_ID);
+const removable=()=>process.env.AUTOBOOK_ALLOW_DELETE==='enabled'&&hasStorage();
 const allowed=action=>production()?(assist(action)||(action==='delete'&&removable())):process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
 const managerEmail=email=>email?.toLowerCase()===process.env.AUTOBOOK_MANAGER_EMAIL?.trim().toLowerCase();
 
@@ -164,23 +166,23 @@ export async function handle(input,actor,token,request=call,remove=del,storage=t
     const owned=new Set(cars.map(c=>c.id));
     const invoices=(documents||[]).map(d=>({carId:decode(d).carId})).filter(i=>owned.has(i.carId));
     if(live){
-      const inbox=!!process.env.BLOB_READ_WRITE_TOKEN && await storage.index(users).then(()=>true).catch(()=>false);
+      const inbox=hasStorage() && await storage.index(users).then(()=>true).catch(()=>false);
       for(const u of users){
         if(!inbox)delete u.ticket;
         u.legacy=u.passwordResetRequested;
         u.passwordResetRequested=!!(u.passwordResetRequested||u.ticket?.pending);
       }
-      return {users,cars,invoices,rights:{write:false,remove:!!(removable()&&inbox&&vehicles&&documents&&directoryData.profilesAvailable),assist:process.env.BLOB_READ_WRITE_TOKEN?inbox:directoryData.profilesAvailable,inbox,
+      return {users,cars,invoices,rights:{write:false,remove:!!(removable()&&inbox&&vehicles&&documents&&directoryData.profilesAvailable),assist:hasStorage()?inbox:directoryData.profilesAvailable,inbox,
       profilesAvailable:directoryData.profilesAvailable,garageAvailable:!!vehicles,documentsAvailable:!!documents}};
     }
     const write=enabled() && process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
-    return {users,cars,invoices,rights:{write,remove:!!(write && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN)}};
+    return {users,cars,invoices,rights:{write,remove:!!(write && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && hasStorage())}};
   }
   requireThat(['mail','reset','notify','support','delete'].includes(action) && uidOK(uid),400);
   requireThat(allowed(action));
   const live=production();
   if(live)requireThat(!managerEmail(email)&&uid!==actor&&!managers().includes(uid));
-  if(live&&assist(action)&&process.env.BLOB_READ_WRITE_TOKEN){
+  if(live&&assist(action)&&hasStorage()){
     const target=(await request(accounts+'lookup',{localId:[uid]},token)).users?.[0];
     requireThat(target?.localId===uid&&!target.disabled&&target.email===email&&!!target.email,409);
     clientOnly(uid,{role:'user',email:target.email},email,actor);
@@ -217,8 +219,12 @@ export async function handle(input,actor,token,request=call,remove=del,storage=t
     const id=randomUUID();
     await commit([{update:{name:root+'/notifications/'+id,fields:{id:str(id),userId:str(uid),title:str(input.title),message:str(input.message),type:str(input.type),date:str(new Date().toISOString()),read:{booleanValue:false}}},currentDocument:{exists:false}},record()]);
   }else if(action==='delete'){
-    requireThat(input.confirm===true && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN);
-    if(live)requireThat(input.confirmEmail===email && input.confirmUid===uid);
+    requireThat(input.confirm===true && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && hasStorage());
+    if(live){
+      requireThat(input.confirmEmail===email && input.confirmUid===uid);
+      // Verify private storage is reachable before locking a real customer out.
+      await storage.read(uid);
+    }
     // Freeze first. A failed operation leaves a locked, retryable profile.
     const lock=await commit([profileWrite('deleting',true),record()]);
     const lockedAt=lock.writeResults?.[0]?.updateTime;
@@ -267,7 +273,7 @@ export default async function manager(req,res){
     requireThat(enabled() && serverConfigured(),503);
     const who=await identity(req.headers.authorization);
     if(['ask','myTicket'].includes(req.body?.action)){
-      requireThat(production()&&process.env.BLOB_READ_WRITE_TOKEN,503);
+      requireThat(production()&&hasStorage(),503);
       requireThat(who.user.emailVerified===true&&who.claims.email_verified===true&&!managerEmail(who.user.email));
       requireThat(!('uid' in req.body)&&!('email' in req.body),400);
       return res.status(200).json(await ticket(who.user.localId,req.body));
