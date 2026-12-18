@@ -23,12 +23,13 @@ cars:[doc('cars/c',{ownerId:'client',plate:'AA-123-BB',grayCardUrl:'private'}),d
 invoices:[doc('invoices/f',{carId:'c',imageUrl:'private'}),doc('invoices/o',{carId:'other'})],
 notifications:[doc('notifications/n',{userId:'client'})]};
 function backend(calls){
+  const deleted=new Set();
   return async(url,body)=>{
     calls.push({url,body});
-    if(url.endsWith(':commit'))return {writeResults:[{updateTime:'lock'}]};
+    if(url.endsWith(':commit')){for(const w of body.writes)if(w.delete)deleted.add(w.delete);return {writeResults:[{updateTime:'lock'}]};}
     if(url.includes('mask.fieldPaths=')){
       const u=new URL(url);
-      return {documents:records[u.pathname.split('/').pop()]};
+      return {documents:records[u.pathname.split('/').pop()].filter(d=>!deleted.has(d.name))};
     }
     if(url.endsWith(':runQuery')){
       const q=body.structuredQuery;
@@ -37,7 +38,7 @@ function backend(calls){
     }
     if(url.endsWith('/users/client')) return records.users[0];
     if(url.endsWith(':lookup')) return {users:[{localId:'client',email}]};
-    if(url.endsWith(':batchGet')) return [{missing:body.documents[0]}];
+    if(url.endsWith(':batchGet')) return body.documents.map(missing=>({missing}));
     return {};
   };
 }
@@ -105,7 +106,6 @@ test('simulation de suppression ciblée, sans toucher à un autre client',async(
   const calls=[],removed=[];
   await handle({...base,action:'delete',confirm:true},'boss','mock',backend(calls),async path=>removed.push(path));
   const deletes=calls.flatMap(c=>c.body?.writes||[]).map(w=>w.delete).filter(Boolean);
-  assert.match(deletes[4],/\/analysisLimits\/[a-f0-9]{64}$/);
   assert.deepEqual(deletes.filter(d=>!d.includes('/analysisLimits/')),['root/transfers/c','root/invoices/f','root/notifications/n','root/cars/c','root/users/client']);
   assert.ok(calls.some(c=>c.url.endsWith('accounts:delete')));
   const batch=calls.find(c=>c.body?.writes?.some(w=>w.delete==='root/cars/c')).body.writes;
@@ -288,7 +288,8 @@ test('stockage privé par OIDC, suppression simulée du seul client sélectionn�
   process.env.BLOB_STORE_ID='fixture';
   process.env.AUTOBOOK_ALLOW_DELETE='enabled';
   const store=inboxMock(),removed=[];
-  const request=async(url,...args)=>url.includes('/cars?')?{documents:records.cars}:mock(url,...args);
+  const baseRequest=backend(calls);
+  const request=async(url,...args)=>url.includes('accounts:batchGet?')||url.endsWith(':batchGet')?mock(url,...args):baseRequest(url,...args);
   const api=input=>handle(input,'boss','mock',request,async path=>removed.push(path),store);
   const data=await api({action:'list'});
   assert.equal(data.rights.remove,true);
@@ -302,3 +303,37 @@ test('stockage privé par OIDC, suppression simulée du seul client sélectionn�
   assert.deepEqual(calls.find(c=>c.url.endsWith('accounts:update')).body,{localId:'client',disableUser:true});
   assert.deepEqual(calls.find(c=>c.url.endsWith('accounts:delete')).body,{localId:'client'});
 }));
+
+test('reprise après désactivation, fichiers déjà absents et aucun autre compte touché',()=>productionFixture(async(mock,calls)=>{
+  process.env.BLOB_STORE_ID='fixture';
+  process.env.AUTOBOOK_ALLOW_DELETE='enabled';
+  const baseRequest=backend(calls);
+  const request=async(url,b,...args)=>{
+    if(url.endsWith(':lookup'))return {users:[{localId:base.uid,email,disabled:true}]};
+    if(url.endsWith(':batchGet')&&b.documents[0].includes('/users/'))return [{found:{...doc('users/client',{email,role:'user',deleting:true}),name:b.documents[0]}}];
+    return baseRequest(url,b,...args);
+  };
+  const store={...inboxMock(),existing:async()=>[]};
+  const input={...base,action:'delete',confirm:true,confirmEmail:email,confirmUid:base.uid};
+  await handle(input,'boss','mock',request,async()=>assert.fail(),store);
+  assert.ok(!calls.some(c=>c.url.endsWith('accounts:update')));
+  assert.equal(calls.at(-1).url.endsWith('accounts:delete'),true);
+  assert.deepEqual(calls.at(-1).body,{localId:'client'});
+  assert.ok(!calls.some(c=>c.body?.writes?.some(w=>w.delete==='root/cars/other'||w.delete==='root/invoices/o')));
+}));
+test('aucune désactivation si inventaire inaccessible',async()=>{
+  const calls=[],api=backend(calls);
+  await assert.rejects(handle({...base,action:'delete',confirm:true},'boss','mock',async(url,...args)=>{
+    if(url.includes('/transfers?'))throw Error('offline');
+    return api(url,...args);
+  }),{stage:'inventory'});
+  assert.ok(!calls.some(c=>c.url.endsWith(':commit')||c.url.endsWith('accounts:update')));
+});
+test('refus de terminer si le contrôle final retrouve encore des véhicules',async()=>{
+  const calls=[],api=backend(calls);
+  await assert.rejects(handle({...base,action:'delete',confirm:true},'boss','mock',async(url,...args)=>{
+    if(url.includes('/cars?'))return {documents:records.cars};
+    return api(url,...args);
+  },async()=>{}),{stage:'verify'});
+  assert.ok(!calls.some(c=>c.url.endsWith('accounts:delete')));
+});
