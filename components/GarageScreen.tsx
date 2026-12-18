@@ -234,7 +234,25 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
   const unreadCount = visibleNotices.filter(n => !n.read).length;
 
 
+  const [ticket,setTicket]=useState<{version?:string;question?:string;reply?:string;pending?:boolean}|null>(null);
+  const [question,setQuestion]=useState('');
+  const [ticketStatus,setTicketStatus]=useState('loading');
+  const [reloadTicket,setReloadTicket]=useState(0);
   const [tab,setTab]=useState(location.hash==='#rappels'?'reminders':'garage');
+  useEffect(()=>{
+    setTicket(null);setQuestion('');
+  },[user.id]);
+  useEffect(()=>{
+    if(tab!=='account')return;
+    let active=true;
+    const load=()=>{
+      setTicketStatus('loading');
+      cloud.manager('myTicket').then(r=>{if(active){setTicket(r.ticket);setTicketStatus('ready')}})
+        .catch(()=>{if(active)setTicketStatus('error')});
+    };
+    load();window.addEventListener('focus',load);
+    return ()=>{active=false;window.removeEventListener('focus',load)};
+  },[user.id,tab,reloadTicket]);
   useEffect(()=>{
     const open=()=>{if(location.hash==='#rappels') {
       setTab('reminders');
@@ -376,14 +394,23 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
           <div className="ab-section"><h2>Mon compte</h2></div>
           <div className="ab-row"><div className="break-all"><strong>{user.name}</strong><span>{user.email}</span></div></div>
           <button className="ab-small" onClick={notices}><Bell size={16}/>Mes notifications ({unreadCount})</button>
-        <details className="rounded-2xl bg-nsp-card p-4 text-sm text-white">
-          <summary className="cursor-pointer font-bold">Besoin d’aide pour accéder au compte ?</summary>
-          <p className="my-3 text-gray-300">Signalez au gérant que vous avez besoin d’un lien de réinitialisation. Ne communiquez jamais votre mot de passe.</p>
-          <button className="rounded-xl bg-red-600 px-4 py-3 font-bold" onClick={async ()=>{
-            try { await cloud.setSupport(user.id,true); onNotify('success','Demande enregistrée','Votre demande figure dans la console du gérant.'); }
-            catch { onNotify('error','Demande non confirmée','Vérifiez votre connexion puis réessayez.'); }
-          }}>Demander de l’aide au gérant</button>
-        </details>
+        <section className="rounded-2xl bg-nsp-card p-4 text-sm text-white space-y-3">
+          <h3 className="font-bold">Assistance AutoBook</h3>
+          <p>Pour un mot de passe oublié, utilise « Mot de passe oublié » à la connexion. Ne transmets jamais de code ni de mot de passe.</p>
+          {ticket?.question && <p className="break-words">Ta demande · {ticket.question}</p>}
+          {ticket?.reply && <p className="break-words whitespace-pre-wrap text-green-300">Réponse du garage · {ticket.reply}</p>}
+          <p role="status">{ticketStatus==='error'?'Assistance indisponible. Actualise pour réessayer.':ticketStatus==='loading'?'Chargement…':ticket?.pending?'Demande en attente de réponse':ticket?.version?'Demande traitée':''}</p>
+          <button className="ab-small" disabled={ticketStatus==='loading'||ticketStatus==='sending'} onClick={()=>setReloadTicket(v=>v+1)}>Actualiser les réponses</button>
+          <label className="block">Ton message
+            <textarea className="block w-full mt-2 p-3 rounded-xl bg-black text-base text-white" rows={4} maxLength={800} value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Explique ce qui ne fonctionne pas…"/>
+          </label>
+          {ticket?.version&&<p>Un nouveau message remplace l’échange précédent.</p>}
+          <button className="rounded-xl bg-red-600 px-4 py-3 font-bold disabled:opacity-50" disabled={ticketStatus!=='ready'||!question.trim()} onClick={async ()=>{
+            setTicketStatus('sending');
+            try {const r=await cloud.manager('ask',{message:question,version:ticket?.version});setTicket(r.ticket);setQuestion('');setTicketStatus('ready');}
+            catch {setTicketStatus('error');onNotify('error','Demande non confirmée','Actualise les réponses et attends une minute avant de réessayer.');}
+          }}>Envoyer au gérant</button>
+        </section>
 
         </div>}
       </main>
