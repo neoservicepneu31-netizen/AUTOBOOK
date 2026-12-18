@@ -368,6 +368,12 @@ class CloudConnector {
       signal:AbortSignal.timeout(45000),
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
       body:JSON.stringify({...payload,action})});
+    if(!res.ok && action==='delete' && res.status!==401 && res.status!==403){
+      const detail=await res.json().catch(()=>({}));
+      const steps:Record<string,string>={inventory:'inventaire du garage',storage:'rappels et assistance',lock:'verrouillage du profil',disable:'désactivation de la connexion',documents:'nettoyage des documents',verify:'vérification du garage',profile:'retrait du profil',identity:'suppression de la connexion Firebase'};
+      const step=Object.hasOwn(steps,detail.stage)?steps[detail.stage]:'vérification du compte';
+      throw new Error('Arrêt pendant l’étape « '+step+' ». Actualisez la fiche avant de reprendre la suppression.');
+    }
     if(!res.ok) throw new Error(res.status===429?'Attendez une minute avant de demander un autre envoi.':res.status===401?'Reconnectez-vous avec Google pour confirmer votre identité.':res.status===403?'Accès gérant refusé.':'Opération non confirmée. Actualisez la console.');
     return res.json();
   }
