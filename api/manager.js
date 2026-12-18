@@ -1,6 +1,6 @@
 import {serverToken,serverConfigured,environmentAllowed,call,fs,accounts,root} from '../services/backend.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {del} from '@vercel/blob';
+import {del,get,put,list as listFiles,BlobNotFoundError} from '@vercel/blob';
 import cfg from '../services/project.js';
 import {identity,authorize,requireThat,managers,AccessError} from '../services/identity.js';
 
@@ -17,8 +17,70 @@ export function clientOnly(uid,member,email,actor){
 }
 const production=()=>enabled() && process.env.VERCEL_ENV==='production';
 const assist=action=>['reset','support','notify'].includes(action);
-const allowed=action=>production()?assist(action):process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
+const removable=()=>process.env.AUTOBOOK_ALLOW_DELETE==='enabled'&&!!process.env.BLOB_READ_WRITE_TOKEN;
+const allowed=action=>production()?(assist(action)||(action==='delete'&&removable())):process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
 const managerEmail=email=>email?.toLowerCase()===process.env.AUTOBOOK_MANAGER_EMAIL?.trim().toLowerCase();
+
+// One private ticket per verified account. Only the server constructs storage paths.
+const ticketFolder=()=> 'autobook/'+(production()?'live':'preview')+'/support/';
+const ticketPath=uid=>ticketFolder()+hash(uid)+'.json';
+const tickets={
+  async read(uid){
+    try{
+      const file=await get(ticketPath(uid),{access:'private',useCache:false});
+      if(!file)return null;
+      requireThat(file.blob.etag,503);
+      return {data:await new Response(file.stream).json(),etag:file.blob.etag};
+    }catch(e){if(e instanceof BlobNotFoundError)return null;throw e}
+  },
+  async write(uid,data,etag){
+    await put(ticketPath(uid),JSON.stringify(data),{access:'private',addRandomSuffix:false,
+      contentType:'application/json',...(etag?{allowOverwrite:true,ifMatch:etag}:{allowOverwrite:false})});
+  },
+  async index(users){
+    const paths=new Map(users.map(u=>[ticketPath(u.id),u]));
+    let cursor;
+    do{
+      const batch=await listFiles({prefix:ticketFolder(),cursor,limit:100});
+      for(const blob of batch.blobs){
+        const u=paths.get(blob.pathname);
+        if(u)u.ticket=publicTicket((await this.read(u.id))?.data);
+      }
+      cursor=batch.cursor;
+    }while(cursor);
+  }
+};
+const publicTicket=d=>d?{question:d.question,reply:d.reply,pending:d.pending,version:d.version}:null;
+export async function ticket(uid,input,storage=tickets){
+  requireThat(uidOK(uid)&&!managers().includes(uid));
+  const prior=await storage.read(uid);
+  const old=prior?.data||{};
+  if(input.action==='myTicket')return {ticket:publicTicket(prior?.data)};
+  const data={...old};
+  const now=Date.now();
+  const valid=s=>typeof s==='string'&&s.trim()&&s.length<=800;
+  if(input.action==='reset'){
+    requireThat(!old.resetAt||now-old.resetAt>60000,429);
+    data.resetAt=now;
+  }else{
+    requireThat((old.version||null)===(input.version||null),409);
+    if(input.action==='ask'){
+      requireThat(valid(input.message),400);
+      requireThat(!old.askedAt||now-old.askedAt>60000,429);
+      Object.assign(data,{question:input.message.trim(),askedAt:now,pending:true,reply:''});
+    }else if(input.action==='notify'){
+      requireThat(valid(input.message)&&typeof input.title==='string'&&input.title.trim()&&input.title.length<150,400);
+      data.reply=input.title.trim()+' — '+input.message.trim();
+      data.pending=false;
+    }else{
+      requireThat(input.action==='support'&&typeof input.pending==='boolean',400);
+      data.pending=input.pending;
+    }
+    data.version=randomUUID();
+  }
+  await storage.write(uid,data,prior?.etag);
+  return {ok:true,ticket:publicTicket(data)};
+}
 
 async function profilesFor(ids,request,token){
   const found=new Map();
@@ -64,7 +126,7 @@ export async function directory(actor,request,token){
   return {users,profilesAvailable:!!profiles};
 }
 
-export async function handle(input,actor,token,request=call,remove=del){
+export async function handle(input,actor,token,request=call,remove=del,storage=tickets){
   const {action,uid,email}=input;
   const query=async (collectionId,keys,field,value)=>{
     const structuredQuery={from:[{collectionId}],select:{fields:keys.map(fieldPath=>({fieldPath}))}};
@@ -101,8 +163,16 @@ export async function handle(input,actor,token,request=call,remove=del){
     const cars=(vehicles||[]).map(d=>{const f=decode(d);return {id:idOf(d),ownerId:f.ownerId,name:String(f.name||'Véhicule'),plate:String(f.plate||''),initialKm:Number(f.initialKm)||0}}).filter(c=>ids.has(c.ownerId));
     const owned=new Set(cars.map(c=>c.id));
     const invoices=(documents||[]).map(d=>({carId:decode(d).carId})).filter(i=>owned.has(i.carId));
-    if(live)return {users,cars,invoices,rights:{write:false,remove:false,assist:directoryData.profilesAvailable,
+    if(live){
+      const inbox=!!process.env.BLOB_READ_WRITE_TOKEN && await storage.index(users).then(()=>true).catch(()=>false);
+      for(const u of users){
+        if(!inbox)delete u.ticket;
+        u.legacy=u.passwordResetRequested;
+        u.passwordResetRequested=!!(u.passwordResetRequested||u.ticket?.pending);
+      }
+      return {users,cars,invoices,rights:{write:false,remove:!!(removable()&&inbox&&vehicles&&documents&&directoryData.profilesAvailable),assist:process.env.BLOB_READ_WRITE_TOKEN?inbox:directoryData.profilesAvailable,inbox,
       profilesAvailable:directoryData.profilesAvailable,garageAvailable:!!vehicles,documentsAvailable:!!documents}};
+    }
     const write=enabled() && process.env.AUTOBOOK_MANAGER_WRITES==='enabled';
     return {users,cars,invoices,rights:{write,remove:!!(write && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN)}};
   }
@@ -110,13 +180,31 @@ export async function handle(input,actor,token,request=call,remove=del){
   requireThat(allowed(action));
   const live=production();
   if(live)requireThat(!managerEmail(email)&&uid!==actor&&!managers().includes(uid));
+  if(live&&assist(action)&&process.env.BLOB_READ_WRITE_TOKEN){
+    const target=(await request(accounts+'lookup',{localId:[uid]},token)).users?.[0];
+    requireThat(target?.localId===uid&&!target.disabled&&target.email===email&&!!target.email,409);
+    clientOnly(uid,{role:'user',email:target.email},email,actor);
+    if(input.legacy===true&&action!=='reset'){
+      const d=(await profilesFor([uid],request,token)).get(uid);
+      requireThat(d&&decode(d).role==='user'&&decode(d).email===email&&!decode(d).deleting,409);
+    }
+    const result=await ticket(uid,input,storage);
+    if(action==='reset'){
+      await request('https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key='+encodeURIComponent(cfg.apiKey),{requestType:'PASSWORD_RESET',email});
+    }else if(input.legacy===true&&(action==='notify'||input.pending===false)){
+      const doc=(await profilesFor([uid],request,token)).get(uid);
+      requireThat(doc&&decode(doc).email===email&&decode(doc).role==='user',409);
+      if(decode(doc).passwordResetRequested)await request(fs+':commit',{writes:[{update:{name:doc.name,fields:{passwordResetRequested:{booleanValue:false}}},updateMask:{fieldPaths:['passwordResetRequested']},currentDocument:{updateTime:doc.updateTime}}]},token);
+    }
+    return result;
+  }
   const profile=live?(await profilesFor([uid],request,token)).get(uid):await request(fs+'/users/'+uid,undefined,token,'GET');
   requireThat(profile || (live&&action==='reset'),409);
   clientOnly(uid,profile?decode(profile):{email,role:'user'},email,actor);
   const authUser=(await request(accounts+'lookup',{localId:[uid]},token)).users?.[0];
   const retry=action==='delete' && decode(profile).deleting===true && !authUser;
   requireThat(retry || (authUser?.localId===uid && authUser.email===email),409);
-  if(live)requireThat(!authUser.disabled&&(!profile||!decode(profile).deleting),409);
+  if(live&&action!=='delete')requireThat(!authUser.disabled&&(!profile||!decode(profile).deleting),409);
   const commit=writes=>request(fs+':commit',{writes},token);
   const record=()=>({update:{name:root+'/managerEvents/'+randomUUID(),fields:{
     manager:str(hash(actor)),target:str(hash(uid)),action:str(action),date:str(new Date().toISOString())}},currentDocument:{exists:false}});
@@ -130,6 +218,7 @@ export async function handle(input,actor,token,request=call,remove=del){
     await commit([{update:{name:root+'/notifications/'+id,fields:{id:str(id),userId:str(uid),title:str(input.title),message:str(input.message),type:str(input.type),date:str(new Date().toISOString()),read:{booleanValue:false}}},currentDocument:{exists:false}},record()]);
   }else if(action==='delete'){
     requireThat(input.confirm===true && process.env.AUTOBOOK_ALLOW_DELETE==='enabled' && process.env.BLOB_READ_WRITE_TOKEN);
+    if(live)requireThat(input.confirmEmail===email && input.confirmUid===uid);
     // Freeze first. A failed operation leaves a locked, retryable profile.
     const lock=await commit([profileWrite('deleting',true),record()]);
     const lockedAt=lock.writeResults?.[0]?.updateTime;
@@ -145,6 +234,7 @@ export async function handle(input,actor,token,request=call,remove=del){
     writes.push({delete:root+'/analysisLimits/'+hash(uid)});
     requireThat(writes.length<=490,409);
     await remove('autobook/'+(process.env.VERCEL_ENV==='production'?'live':'preview')+'/devices/'+hash(uid)+'.json');
+    if(live)await remove(ticketPath(uid));
     if(writes.length) await commit(writes);
     if(!retry) await request(accounts+'delete',{localId:uid},token);
     await commit([{delete:profile.name,currentDocument:{updateTime:lockedAt}},record()]);
@@ -176,6 +266,12 @@ export default async function manager(req,res){
     requireThat(req.headers.authorization?.startsWith('Bearer '),401);
     requireThat(enabled() && serverConfigured(),503);
     const who=await identity(req.headers.authorization);
+    if(['ask','myTicket'].includes(req.body?.action)){
+      requireThat(production()&&process.env.BLOB_READ_WRITE_TOKEN,503);
+      requireThat(who.user.emailVerified===true&&who.claims.email_verified===true&&!managerEmail(who.user.email));
+      requireThat(!('uid' in req.body)&&!('email' in req.body),400);
+      return res.status(200).json(await ticket(who.user.localId,req.body));
+    }
     authorize(who,req.body?.action);
     if(req.body.action==='session'){
       await serverToken();
