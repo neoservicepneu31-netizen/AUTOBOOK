@@ -28,7 +28,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
   const [allUsers,setAllUsers]=useState<User[]>([]);
   const [allCars,setAllCars]=useState<Pick<Car,'id'|'name'|'ownerId'|'plate'|'initialKm'>[]>([]);
   const [allInvoices,setAllInvoices]=useState<Pick<Invoice,'carId'>[]>([]);
-  const [rights,setRights]=useState({write:false,remove:false});
+  const [rights,setRights]=useState<{write:boolean;remove:boolean;assist?:boolean;garageAvailable?:boolean;profilesAvailable?:boolean;documentsAvailable?:boolean}>({write:false,remove:false});
+  const help=rights.write||rights.assist;
+  const garages=rights.garageAvailable!==false, requests=rights.profilesAvailable!==false;
+  const documents=rights.documentsAvailable!==false;
+  const blocked=(u:User)=>!!(u as User & {disabled?:boolean}).disabled;
+  const missing=(u:User)=>(u as User & {hasProfile?:boolean}).hasProfile===false;
   const [refresh,setRefresh]=useState(0);
   const onRefresh=()=>setRefresh(n=>n+1);
   const [reveal,setReveal]=useState(false);
@@ -76,6 +81,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
     };
     cloud.manager('list').then(({users,cars,invoices,rights})=>{
       if(!live) return;
+      if(rights.garageAvailable===false||rights.profilesAvailable===false)setSegment('all');
       setRights(rights);setAllUsers(users);setAllCars(cars);setAllInvoices(invoices);
       setSelectedUser(prev=>users.find((u:User)=>u.id===prev?.id)||null);
       setCloudStatus('online');
@@ -257,7 +263,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
         {[
           { id: 'overview', label: 'Suivi', icon: <BarChart3 size={14}/> },
           { id: 'users', label: 'Clients', icon: <Users size={14}/> },
-          { id: 'requests', label: 'Demandes ('+infoRequests.length+')', icon: <Mail size={14}/> },
+          { id: 'requests', label: (requests?'Demandes ('+infoRequests.length+')':'Demandes indisponibles'), icon: <Mail size={14}/> },
           { id: 'diffusion', label: 'Diffusion', icon: <QrCode size={14}/> },
           { id: 'setup', label: 'Maintenance', icon: <LifeBuoy size={14}/> }
         ].map(tab => (
@@ -270,11 +276,11 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
 
       <div className="flex-1 p-6 max-w-4xl mx-auto w-full pb-24">
          <div className="mb-5 flex items-center justify-between gap-2 text-sm text-gray-300">
-           <span role="status">{cloudStatus==='online' ? 'Dernier relevé · '+allCars.length+' véhicules' : cloudStatus==='error' ? 'Données indisponibles' : 'Chargement…'}</span>
+           <span role="status">{cloudStatus==='online' ? (garages?'Dernier relevé · '+allCars.length+' véhicules':'Véhicules indisponibles') : cloudStatus==='error' ? 'Données indisponibles' : 'Chargement…'}</span>
            <button onClick={onRefresh} className="rounded-xl bg-white/10 p-3 text-white">Actualiser</button>
          </div>
          {cloudStatus==='online' && <>
-         {!rights.write && <p className="text-amber-300 text-sm mb-4">Mode consultation. Les envois et modifications sont désactivés.</p>}
+         {!help && <p className="text-amber-300 text-sm mb-4">Mode consultation. Les envois et modifications sont désactivés.</p>}
          {activeTab === 'overview' && (
            <div className="space-y-6 animate-fade-in">
               <div className="grid grid-cols-2 gap-4">
@@ -289,12 +295,12 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 </div>
                 <div className="relative bg-nsp-card border border-nsp-border p-5 rounded-2xl border-orange-500/30">
                    <span className="text-orange-500 text-[11px] uppercase font-black mb-1 block">Aide à la connexion</span>
-                   <div className="text-2xl font-black text-white">{stats.resetRequests}</div>
+                   <div className="text-2xl font-black text-white">{requests?stats.resetRequests:'—'}</div>
                    <div className="absolute top-2 right-2"><KeyRound size={12} className="text-orange-500" /></div>
                 </div>
                 <div className="relative bg-nsp-card border border-nsp-border p-5 rounded-2xl border-red-500/20">
                    <span className="text-red-500 text-[11px] uppercase font-black mb-1 block">Garages Vides</span>
-                   <div className="text-2xl font-black text-white">{stats.inactiveUsers}</div>
+                   <div className="text-2xl font-black text-white">{garages?stats.inactiveUsers:'—'}</div>
                 </div>
               </div>
 
@@ -321,9 +327,9 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                        </div>
                        <div className="flex gap-1">
                          {u.passwordResetRequested && (
-                           <button disabled={!rights.write} onClick={() => handleResetPassword(u)} className="p-2 bg-orange-500/10 text-orange-500 rounded-lg" title="Envoyer un lien de réinitialisation"><KeyRound size={16} /></button>
+                           <button disabled={!help||blocked(u)} onClick={() => handleResetPassword(u)} className="p-2 bg-orange-500/10 text-orange-500 rounded-lg" title="Envoyer un lien de réinitialisation"><KeyRound size={16} /></button>
                          )}
-                         <button disabled={!rights.write} onClick={() => handleInvitationMail(u)} className="p-2 bg-nsp-primary/10 text-nsp-primary rounded-lg" title="Inviter à remplir le garage"><Mail size={16} /></button>
+                         <button hidden={!rights.write||!garages} disabled={!rights.write} onClick={() => handleInvitationMail(u)} className="p-2 bg-nsp-primary/10 text-nsp-primary rounded-lg" title="Inviter à remplir le garage"><Mail size={16} /></button>
                          <button aria-label={"Ouvrir la fiche de "+u.name} onClick={() => setSelectedUser(u)} className="p-2 bg-nsp-input text-white rounded-lg"><Eye size={16}/></button>
                        </div>
                     </div>
@@ -340,7 +346,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                 <input type="text" placeholder="Nom, e-mail ou plaque" className="bg-transparent text-white outline-none text-sm font-bold w-full" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
               </div>
               <div className="flex flex-wrap gap-2">
-                {[['all','Tous'],['new','Nouveaux (48 h)'],['help','À aider'],['empty','Garage vide']].map(([value,label])=>
+                {[['all','Tous'],['new','Nouveaux (48 h)'],['help','À aider'],['empty','Garage vide']].filter(([v])=>(v!=='empty'||garages)&&(v!=='help'||requests)).map(([value,label])=>
                 <button key={value} aria-pressed={segment===value} className={'rounded-xl text-xs px-3 py-2 text-white '+(segment===value?'bg-red-700':'bg-white/10')} onClick={()=>setSegment(value)}>{label}</button>)}
               </div>
               <div className="grid grid-cols-1 gap-2">
@@ -358,17 +364,17 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                           <p className="text-white font-bold text-xs uppercase flex items-center gap-2">
                             {u.name}
                             {newUser && <span className="text-[10px] bg-nsp-primary text-white px-1.5 py-0.5 rounded-full font-black">NOUVEAU</span>}
-                            {!hasCar && <span className="text-[10px] bg-red-600/20 text-red-500 border border-red-500/20 px-1.5 py-0.5 rounded-full font-black">GARAGE VIDE</span>}
+                            {garages && !hasCar && <span className="text-[10px] bg-red-600/20 text-red-500 border border-red-500/20 px-1.5 py-0.5 rounded-full font-black">GARAGE VIDE</span>}
                           </p>
                           <div className="flex items-center gap-3 mt-1">
                             <p className="text-[11px] text-gray-300 break-all">{privateEmail(u.email)}</p>
                             {hasCar && (
                               <div className="flex items-center gap-2">
                                 <span className="text-[11px] bg-white/5 text-gray-400 px-1.5 py-0.5 rounded flex items-center gap-1">
-                                  <CarIcon size={8} /> {userCars.length}
+                                  <CarIcon size={8} /> {garages?userCars.length:'—'}
                                 </span>
                                 <span className="text-[11px] bg-white/5 text-gray-400 px-1.5 py-0.5 rounded flex items-center gap-1">
-                                  <History size={8} /> {userInvoices.length}
+                                  <History size={8} /> {garages&&documents?userInvoices.length:'—'}
                                 </span>
                               </div>
                             )}
@@ -376,8 +382,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                         </div>
                       </div>
                       <div className="flex gap-2">
-                        {!hasCar && (
-                           <button disabled={!rights.write} onClick={() => handleInvitationMail(u)} className="p-2.5 bg-nsp-primary/10 text-nsp-primary rounded-lg hover:bg-nsp-primary hover:text-white transition-all">
+                        {garages && !hasCar && (
+                           <button hidden={!rights.write||!garages} disabled={!rights.write} onClick={() => handleInvitationMail(u)} className="p-2.5 bg-nsp-primary/10 text-nsp-primary rounded-lg hover:bg-nsp-primary hover:text-white transition-all">
                               <Mail size={16} />
                            </button>
                         )}
@@ -396,7 +402,8 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
             <div className="space-y-4 animate-fade-in">
               <h3 className="font-bold text-white">Aide à la connexion</h3>
               <p className="text-sm text-gray-300">Demandes signalées depuis le garage ou par le gérant. Les erreurs de saisie et les liens demandés en autonomie restent privés.</p>
-              {!infoRequests.length && <p className="text-white">Aucune demande en attente</p>}
+              {!requests && <p className="text-amber-300">Suivi indisponible. Actualisez la console.</p>}
+              {requests && !infoRequests.length && <p className="text-white">Aucune demande en attente</p>}
               {infoRequests.map(u=><button key={u.id} onClick={()=>setSelectedUser(u)} className="block rounded-xl bg-nsp-card p-4 text-left w-full text-white">{u.name} · {privateEmail(u.email)} →</button>)}
             </div>
          )}
@@ -479,7 +486,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                {/* Garage Details */}
                <div className="mb-8 space-y-4">
                  <h3 className="text-white font-black text-[10px] uppercase tracking-widest border-b border-white/5 pb-2">Garage du Client</h3>
-                 {allCars.filter(c => c.ownerId === selectedUser.id).length === 0 ? (
+                 {!garages ? <p className="text-amber-300">Véhicules indisponibles</p> : allCars.filter(c => c.ownerId === selectedUser.id).length === 0 ? (
                    <p className="text-center py-4 text-gray-400 text-[10px] font-black uppercase">Garage Vide</p>
                  ) : (
                    <div className="space-y-3">
@@ -493,7 +500,7 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                                <p className="text-[11px] text-nsp-primary font-mono font-bold">{car.plate}</p>
                              </div>
                              <div className="text-right">
-                               <p className="text-[11px] text-gray-300 font-black uppercase">{carInvoices.length} Documents</p>
+                               <p className="text-[11px] text-gray-300 font-black uppercase">{documents?carInvoices.length+' documents':'Documents indisponibles'}</p>
                                <p className="text-[11px] text-gray-300 font-black uppercase">{car.initialKm.toLocaleString()} KM Initial</p>
                              </div>
                            </div>
@@ -505,25 +512,26 @@ export const AdminDashboardScreen: React.FC<AdminDashboardScreenProps> = ({
                </div>
 
                <div className="space-y-3">
-                  {!rights.write && <p className="text-sm text-amber-300">Consultation uniquement</p>}
-                  <fieldset disabled={!rights.write} className="space-y-3 disabled:opacity-60">
-                  <p className="text-sm text-gray-300">Le client choisit son mot de passe. Ne lui demandez ni code, ni lien, ni document par e-mail.</p>
-                  <button className="w-full rounded-xl bg-white/10 p-4 text-sm text-white" onClick={async()=>{
+                  {(!help||blocked(selectedUser)) && <p className="text-sm text-amber-300">Consultation uniquement</p>}
+                  {help&&missing(selectedUser)&&!blocked(selectedUser)&&<p className="text-sm text-amber-300">Inscription sans profil de garage. Seul le lien de réinitialisation est disponible.</p>}
+                  <fieldset disabled={!help||blocked(selectedUser)} className="space-y-3 disabled:opacity-60">
+                  <p className="text-sm text-gray-300">Pour un compte Google, conseillez « Continuer avec Google ». Le lien concerne uniquement le mot de passe AutoBook. Ne lui demandez ni code, ni lien, ni document par e-mail.</p>
+                  <button disabled={missing(selectedUser)} className="w-full rounded-xl bg-white/10 p-4 text-sm text-white" onClick={async()=>{
                     try {await cloud.manager('support',{uid:selectedUser.id,email:selectedUser.email,pending:!selectedUser.passwordResetRequested});onRefresh();}
                     catch {onNotify('error','Suivi','Modification non confirmée.');}
                   }}>{selectedUser.passwordResetRequested?'Clôturer la demande':'Ouvrir une demande de support'}</button>
                   <button onClick={() => handleResetPassword(selectedUser)} className="w-full bg-orange-500 text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <KeyRound size={16} /> Envoyer un lien de réinitialisation
                   </button>
-                  <button onClick={() => setIsMessageModalOpen(true)} className="w-full bg-nsp-primary text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
+                  {rights.write && <button onClick={() => setIsMessageModalOpen(true)} className="w-full bg-nsp-primary text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <Send size={16} /> Envoyer un message / Question
-                  </button>
-                  <button onClick={() => setIsNotificationModalOpen(true)} className="w-full bg-nsp-success text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
+                  </button>}
+                  <button disabled={missing(selectedUser)} onClick={() => setIsNotificationModalOpen(true)} className="w-full bg-nsp-success text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <BellRing size={16} /> Alerte Application (Garage)
                   </button>
-                  <button onClick={() => handleInvitationMail(selectedUser)} className="w-full bg-nsp-input text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
+                  {rights.write && <button onClick={() => handleInvitationMail(selectedUser)} className="w-full bg-nsp-input text-white p-5 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all">
                     <Mail size={16} /> Envoyer mail d'invitation
-                  </button>
+                  </button>}
                   </fieldset>
                   {rights.remove && <details className="mt-8 border-t border-red-900 pt-5">
                     <summary className="cursor-pointer text-red-300">Gestion définitive du compte</summary>
