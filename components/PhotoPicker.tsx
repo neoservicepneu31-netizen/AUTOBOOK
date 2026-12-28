@@ -1,3 +1,4 @@
+import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 import { vehiclePreview, PhotoError } from '../services/geminiService';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -12,7 +13,7 @@ type Props = {
 };
 
 // Keep the full camera sensor image out of memory. Only the chosen frame is encoded.
-export function PhotoPicker({ onFile, pdf, disabled, direct, vehicle, label = 'Ajouter une photo' }: Props) {
+export function PhotoPicker({ onFile, pdf, disabled, direct, vehicle, label = tr("Ajouter une photo") }: Props) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" aria-label={label} disabled={disabled}
@@ -113,7 +114,7 @@ function Capture({ onFile, pdf, direct, vehicle, dismiss }: Props & { dismiss: (
       setGallery(true);
       setPreview(copy);
     } catch (error) {
-      if (id===generation.current) setIssue(error instanceof PhotoError?error.message:'Lecture impossible. Essayez « Fichiers » ou la caméra.');
+      if (id===generation.current) setIssue(error instanceof PhotoError?error.message:tr("Lecture impossible. Essayez « Fichiers » ou la caméra."));
     } finally {
       if (id===generation.current) { clear(); setPhase('choose'); }
     }
@@ -121,25 +122,25 @@ function Capture({ onFile, pdf, direct, vehicle, dismiss }: Props & { dismiss: (
   const primary = 'block w-full text-center rounded-xl bg-nsp-primary p-4 font-bold cursor-pointer';
   const secondary = 'block w-full text-center rounded-xl bg-white/10 p-4 font-bold cursor-pointer';
   return <dialog ref={dialog} onCancel={close} onClick={e => e.stopPropagation()}
-    aria-label="Ajouter une photo" className="m-auto w-[94vw] max-w-md rounded-3xl bg-nsp-card text-white p-5 backdrop:bg-black/90">
+    aria-label={tr("Ajouter une photo")} className="m-auto w-[94vw] max-w-md rounded-3xl bg-nsp-card text-white p-5 backdrop:bg-black/90">
     <div className="space-y-3">
       <video ref={video} muted playsInline autoPlay className={phase==='live'||phase==='opening' ? 'w-full max-h-[52dvh] object-contain rounded-xl' : 'hidden'} />
       {preview ? <>
-        {url && <img src={url} alt="Aperçu de la photo" className="w-full max-h-[50dvh] object-contain rounded-xl" />}
-        <button className={primary} onClick={() => { close(); onFile(preview instanceof File?preview:new File([preview], 'photo.jpg', {type:'image/jpeg'})); }}>Utiliser cette photo</button>
-        {gallery ? <button className={secondary} onClick={()=>{setPreview(null);setGallery(false);}}>Choisir une autre photo</button> : <button className={secondary} onClick={start}>Reprendre</button>}
-      </> : phase==='live' ? <button className={primary} onClick={shoot}>Prendre la photo</button>
-        : phase==='opening' || phase==='encoding' ? <p role="status">{phase==='opening' ? 'Ouverture de l’appareil photo…' : 'Préparation de la photo…'}</p>
+        {url && <img src={url} alt={tr("Aperçu de la photo")} className="w-full max-h-[50dvh] object-contain rounded-xl" />}
+        <button className={primary} onClick={() => { close(); onFile(preview instanceof File?preview:new File([preview], 'photo.jpg', {type:'image/jpeg'})); }}>{tr("Utiliser cette photo")}</button>
+        {gallery ? <button className={secondary} onClick={()=>{setPreview(null);setGallery(false);}}>{tr("Choisir une autre photo")}</button> : <button className={secondary} onClick={start}>{tr("Reprendre")}</button>}
+      </> : phase==='live' ? <button className={primary} onClick={shoot}>{tr("Prendre la photo")}</button>
+        : phase==='opening' || phase==='encoding' ? <p role="status">{phase==='opening' ? tr("Ouverture de l’appareil photo…") : tr("Préparation de la photo…")}</p>
         : <>
           {phase==='fallback' ? <>
-            <p>Caméra intégrée indisponible. Utilisez l’appareil du téléphone ou la galerie.</p>
-            <label className={primary}>Appareil du téléphone<input hidden type="file" accept="image/*" capture="environment" onChange={select}/></label>
-          </> : <button className={primary} onClick={start}>Prendre une photo</button>}
+            <p>{tr("Caméra intégrée indisponible. Utilisez l’appareil du téléphone ou la galerie.")}</p>
+            <label className={primary}>{tr("Appareil du téléphone")}<input hidden type="file" accept="image/*" capture="environment" onChange={select}/></label>
+          </> : <button className={primary} onClick={start}>{tr("Prendre une photo")}</button>}
           {issue && <p role="alert" className="text-sm text-red-300">{issue}</p>}
-          <label className={'relative overflow-hidden '+secondary}>{pdf ? 'Galerie ou PDF' : 'Choisir dans la galerie'}<input onClick={remember} onCancel={clear} aria-label="Choisir dans la galerie" className="absolute inset-0 w-full h-full opacity-0" type="file" accept={pdf?'image/*,application/pdf':'image/*'} onChange={select}/></label>
-          {vehicle && <label className={'relative overflow-hidden '+secondary}>Fichiers du téléphone<input aria-label="Fichiers du téléphone" type="file" onClick={remember} onCancel={clear} onChange={select} className="absolute inset-0 w-full h-full opacity-0"/></label>}
+          <label className={'relative overflow-hidden '+secondary}>{pdf ? tr("Galerie ou PDF") : tr("Choisir dans la galerie")}<input onClick={remember} onCancel={clear} aria-label={tr("Choisir dans la galerie")} className="absolute inset-0 w-full h-full opacity-0" type="file" accept={pdf?'image/*,application/pdf':'image/*'} onChange={select}/></label>
+          {vehicle && <label className={'relative overflow-hidden '+secondary}>{tr("Fichiers du téléphone")}<input aria-label={tr("Fichiers du téléphone")} type="file" onClick={remember} onCancel={clear} onChange={select} className="absolute inset-0 w-full h-full opacity-0"/></label>}
         </>}
-      <button className="w-full p-3 text-gray-300" onClick={close}>Annuler</button>
+      <button className="w-full p-3 text-gray-300" onClick={close}>{tr("Annuler")}</button>
     </div>
   </dialog>;
 }

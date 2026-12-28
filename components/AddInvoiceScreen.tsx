@@ -1,3 +1,4 @@
+import {currentLocale} from './clientLocales';
 import { PhotoPicker } from './PhotoPicker';
 import { names, validDay, dayInParis, prevention } from '../services/prevention.js';
 import {cleanSpecs,specLabels,readScan,vehicleMatch} from '../services/invoiceEvidence';
@@ -31,6 +32,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initia
   const [work,setWork]=useState('');
   const [operations,setOperations]=useState<string[]>([]);
   const [inspectionResult,setResult]=useState('unknown');
+  const [limits,setLimits]=useState<Record<string,string>>({});
   const [nextDates,setNextDates]=useState<Record<string,string>>({});
   const [formData, setFormData] = useState({
     title: '',
@@ -51,7 +53,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initia
     setIsAnalyzing(true);
     setPlate('');setConfirmed(false);
     setIsSuccess(false);
-    setOperations([]); setWork(''); setNextDates({}); setResult('unknown'); setDetectedSpecs(undefined);
+    setOperations([]); setWork(''); setNextDates({}); setLimits({}); setResult('unknown'); setDetectedSpecs(undefined);
     setFormData({title:'',date:'',km:'',price:'',volume:''});
     setAnalysisError(null);
     setHighlightKm(false);
@@ -103,7 +105,9 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initia
     }
   };
 
-  const invalidDate=!validDay(formData.date)||formData.date>dayInParis()||
+  const nextKm=Object.fromEntries(operations.filter(k=>limits[k]).map(k=>[k,Number(limits[k])]));
+  const invalidLimit=activeTab==='maintenance'&&Object.entries(nextKm).some(([k,v])=>v<=Number(formData.km)||!Number.isSafeInteger(v)||v>9999999||(k!=='oilChange'&&!validDay(nextDates[k])));
+  const invalidDate=invalidLimit||!validDay(formData.date)||formData.date>dayInParis()||
     (activeTab==='maintenance'&&operations.some(k=>k!=='tires'&&nextDates[k]&&nextDates[k]<=formData.date));
   const handleSubmit = async () => {
     if (!vehicleReady || invalidDate || submitting.current || isAnalyzing || !persistentImage) return;
@@ -125,7 +129,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initia
         price: parseFloat(formData.price) || 0,
         volume: activeTab === 'fuel' ? parseFloat(formData.volume) || 0 : undefined,
         imageUrl: persistentImage || undefined,
-        ...(activeTab==='maintenance'?{work,operations,inspectionResult,nextDates,detectedSpecs:cleanSpecs(detectedSpecs)}:{})
+        ...(activeTab==='maintenance'?{work,operations,inspectionResult,nextDates,nextKm,detectedSpecs:cleanSpecs(detectedSpecs)}:{})
       };
       await onSave(newInvoice);
     } catch {
@@ -261,7 +265,12 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initia
                 {operations.includes(k)&&k!=='tires'&&<label className="block text-gray-300">Prochaine échéance indiquée, si connue
                   <input type="date" className="w-full rounded-lg bg-nsp-input p-2 [color-scheme:dark]" value={nextDates[k]||''} onChange={e=>setNextDates({...nextDates,[k]:e.target.value})}/>
                 </label>}
+                {operations.includes(k)&&['oilChange','belt','brakes','coolant'].includes(k)&&<label className="block mt-2 text-gray-300">
+                  {currentLocale()==='en'?'Next odometer target (km), optional':currentLocale()==='es'?'Próxima lectura del contador (km), opcional':'Prochaine échéance au compteur (km), facultative'}
+                  <input className="w-full rounded-lg bg-nsp-input p-2" inputMode="numeric" maxLength={7} value={limits[k]||''} onChange={e=>setLimits({...limits,[k]:e.target.value.replace(/[^0-9]/g,'')})}/>
+                </label>}
               </div>)}
+              {invalidLimit&&<p role="alert" className="text-red-300">{currentLocale()==='en'?'Check the due date and enter a higher odometer reading.':currentLocale()==='es'?'Revisa la fecha e indica una lectura superior.':'Vérifiez la date de la prochaine échéance et indiquez un compteur supérieur à celui de la facture.'}</p>}
               {!invalidDate && prevention([{type:'maintenance',date:formData.date,operations,inspectionResult,nextDates}]).map(e=><p className="text-green-300" key={e.kind}>{e.label} · rappel le {e.alert.split('-').reverse().join('/')} · échéance {e.due.split('-').reverse().join('/')}{e.estimate?' à vérifier sur le document':''}</p>)}
             </section>}
             {invalidDate && !isAnalyzing && <p className="text-orange-300 text-xs">Vérifiez la date des travaux et les prochaines échéances avant archivage.</p>}

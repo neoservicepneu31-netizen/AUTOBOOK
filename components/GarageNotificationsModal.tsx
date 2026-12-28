@@ -1,3 +1,4 @@
+import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 import { ConfirmCheck } from './ConfirmCheck';
 import React from 'react';
 import { Bell, X, Info, AlertTriangle, AlertCircle, CheckCircle2, Trash2 } from 'lucide-react';
@@ -41,15 +42,13 @@ export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> =
           <X size={24} />
         </button>
         <h3 className="text-white font-black text-[10px] uppercase tracking-widest flex items-center gap-2">
-          <Bell size={14} className="text-nsp-primary" /> Centre de Notifications
-        </h3>
+          <Bell size={14} className="text-nsp-primary" /> {tr("Centre de Notifications")} </h3>
         {notifications.some(n => !n.read) ? (
           <button 
             onClick={onMarkAllAsRead}
             className="text-nsp-primary font-black text-[8px] uppercase tracking-widest bg-nsp-primary/10 px-3 py-2 rounded-lg active:scale-95 transition-all"
           >
-            Tout marquer lu
-          </button>
+            {tr("Tout marquer lu")} </button>
         ) : (
           <div className="w-12"></div>
         )}
@@ -61,7 +60,7 @@ export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> =
             <div className="w-16 h-16 bg-nsp-input rounded-full flex items-center justify-center text-gray-700">
               <Bell size={32} />
             </div>
-            <p className="text-gray-500 font-black uppercase text-[10px] tracking-widest">Aucune notification</p>
+            <p className="text-gray-500 font-black uppercase text-[10px] tracking-widest">{tr("Aucune notification")}</p>
           </div>
         ) : (
           notifications.map((notif) => (
@@ -95,21 +94,19 @@ export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> =
                         onClick={(e) => { e.stopPropagation(); onMarkAsDone(notif.id); }}
                         className="flex-1 bg-nsp-primary text-white py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest flex items-center justify-center gap-2 shadow-lg active:scale-95 transition-all"
                        >
-                         <CheckCircle2 size={14} /> Marquer comme effectué
-                       </button>}
+                         <CheckCircle2 size={14} /> {tr("Marquer comme effectué")} </button>}
                        <button 
                         onClick={(e) => { e.stopPropagation(); onMarkAsRead(notif.id); }}
                         className="px-4 bg-nsp-input text-gray-400 py-2.5 rounded-xl text-[9px] font-black uppercase tracking-widest active:scale-95 transition-all"
                        >
-                         Plus tard
-                       </button>
+                         {tr("Plus tard")} </button>
                     </div>
                   )}
 
                   {notif.actionDone && (
                     <div className="mt-3 flex items-center gap-2 text-green-500">
                       <CheckCircle2 size={12} />
-                      <span className="text-[8px] font-black uppercase tracking-widest">Intervention validée</span>
+                      <span className="text-[8px] font-black uppercase tracking-widest">{tr("Intervention validée")}</span>
                     </div>
                   )}
                 </div>
@@ -138,8 +135,7 @@ export const GarageNotificationsModal: React.FC<GarageNotificationsModalProps> =
           onClick={onClose}
           className="w-full bg-nsp-input text-white py-5 rounded-[2rem] font-black text-xs uppercase tracking-widest active:scale-95 transition-all"
         >
-          Fermer
-        </button>
+          {tr("Fermer")} </button>
       </div>
     </div>
   );

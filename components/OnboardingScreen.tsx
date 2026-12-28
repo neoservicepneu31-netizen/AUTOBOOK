@@ -1,3 +1,5 @@
+import {dayInParis} from '../services/prevention.js';
+import {tr,currentLocale} from './clientLocales';
 import { PhotoPicker } from './PhotoPicker';
 
 import React, { useState } from 'react';
@@ -57,16 +59,16 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
   };
 
   const isStep1Valid = plate.length >= 2 && firstRegDate !== '' && carName !== '';
-  const isStep2Valid = initialKm !== '';
+  const isStep2Valid = /^\d{1,7}$/.test(initialKm);
   const isStep3Valid = grayCard !== null && !isProcessing;
 
   const StateSelector = ({ label, value, onChange }: { label: string, value: string, onChange: (v: any) => void }) => (
     <div className="flex items-center justify-between bg-nsp-input/50 p-3 rounded-lg border border-nsp-border/30">
       <span className="text-white text-sm font-medium">{label}</span>
       <div className="flex gap-1">
-        <button onClick={() => onChange('bad')} className={`px-3 py-1.5 text-xs rounded font-bold ${value === 'bad' ? 'bg-red-500 text-white' : 'bg-nsp-card text-gray-500'}`}>Muv.</button>
-        <button onClick={() => onChange('average')} className={`px-3 py-1.5 text-xs rounded font-bold ${value === 'average' ? 'bg-orange-500 text-white' : 'bg-nsp-card text-gray-500'}`}>Moy.</button>
-        <button onClick={() => onChange('good')} className={`px-3 py-1.5 text-xs rounded font-bold ${value === 'good' ? 'bg-green-500 text-white' : 'bg-nsp-card text-gray-500'}`}>Bon</button>
+        <button onClick={() => onChange('bad')} className={`px-3 py-1.5 text-xs rounded font-bold ${value === 'bad' ? 'bg-red-500 text-white' : 'bg-nsp-card text-gray-500'}`}>{tr("Muv.")}</button>
+        <button onClick={() => onChange('average')} className={`px-3 py-1.5 text-xs rounded font-bold ${value === 'average' ? 'bg-orange-500 text-white' : 'bg-nsp-card text-gray-500'}`}>{tr("Moy.")}</button>
+        <button onClick={() => onChange('good')} className={`px-3 py-1.5 text-xs rounded font-bold ${value === 'good' ? 'bg-green-500 text-white' : 'bg-nsp-card text-gray-500'}`}>{tr("Bon")}</button>
       </div>
     </div>
   );
@@ -75,18 +77,18 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
     <div className="min-h-screen bg-nsp-bg p-4 overflow-y-auto">
       {isProcessing && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm">
-           <div className="bg-nsp-card p-6 rounded-2xl flex flex-col items-center"><Loader2 className="animate-spin text-nsp-primary mb-2" size={32} /><p className="text-white font-bold">Optimisation...</p></div>
+           <div className="bg-nsp-card p-6 rounded-2xl flex flex-col items-center"><Loader2 className="animate-spin text-nsp-primary mb-2" size={32} /><p className="text-white font-bold">{tr("Optimisation...")}</p></div>
         </div>
       )}
 
       <div className="flex items-center gap-4 mb-6 sticky top-0 z-20 bg-nsp-bg/95 py-4 border-b border-nsp-border">
         {onCancel && <button onClick={onCancel} className="text-white"><X size={24}/></button>}
-        <h1 className="text-xl font-bold text-white">Ajouter Véhicule</h1>
+        <h1 className="text-xl font-bold text-white">{tr("Ajouter Véhicule")}</h1>
       </div>
 
       {step === 1 && (
         <div className="space-y-6 animate-slide-up">
-          <h3 className="text-sm font-black text-nsp-sub uppercase tracking-widest">1. Identité</h3>
+          <h3 className="text-sm font-black text-nsp-sub uppercase tracking-widest">{tr("1. Identité")}</h3>
           <div>
             <div className="flex items-center gap-3">
               <div className="flex-1 flex h-12 bg-white rounded-md overflow-hidden shadow-lg border-2 border-white">
@@ -97,53 +99,53 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onSave, onCa
             </div>
           </div>
           <div className="flex gap-4">
-            <button onClick={() => setVehicleType('car')} className={`flex-1 p-4 rounded-xl flex flex-col items-center gap-2 border ${vehicleType === 'car' ? 'bg-nsp-primary text-white border-nsp-primary' : 'bg-nsp-input text-gray-500 border-transparent'}`}><CarIcon size={24}/>Auto</button>
-            <button onClick={() => setVehicleType('motorcycle')} className={`flex-1 p-4 rounded-xl flex flex-col items-center gap-2 border ${vehicleType === 'motorcycle' ? 'bg-nsp-primary text-white border-nsp-primary' : 'bg-nsp-input text-gray-500 border-transparent'}`}><Bike size={24}/>Moto</button>
+            <button onClick={() => setVehicleType('car')} className={`flex-1 p-4 rounded-xl flex flex-col items-center gap-2 border ${vehicleType === 'car' ? 'bg-nsp-primary text-white border-nsp-primary' : 'bg-nsp-input text-gray-500 border-transparent'}`}><CarIcon size={24}/>{tr("Auto")}</button>
+            <button onClick={() => setVehicleType('motorcycle')} className={`flex-1 p-4 rounded-xl flex flex-col items-center gap-2 border ${vehicleType === 'motorcycle' ? 'bg-nsp-primary text-white border-nsp-primary' : 'bg-nsp-input text-gray-500 border-transparent'}`}><Bike size={24}/>{tr("Moto")}</button>
           </div>
-          <input type="text" value={carName} onChange={e => setCarName(e.target.value)} placeholder="Nom (Modèle)" className="w-full bg-nsp-input rounded-xl px-4 py-3.5 text-white font-bold outline-none" />
+          <input type="text" value={carName} onChange={e => setCarName(e.target.value)} placeholder={tr("Nom (Modèle)")} className="w-full bg-nsp-input rounded-xl px-4 py-3.5 text-white font-bold outline-none" />
           <input type="date" value={firstRegDate} onChange={e => setFirstRegDate(e.target.value)} className="w-full bg-nsp-input rounded-xl px-4 py-3.5 text-white font-bold outline-none [color-scheme:dark]" />
-          <button onClick={() => setStep(2)} disabled={!isStep1Valid} className="w-full py-4 bg-nsp-primary text-white rounded-xl font-black text-xs uppercase disabled:opacity-50">Suivant</button>
+          <button onClick={() => setStep(2)} disabled={!isStep1Valid} className="w-full py-4 bg-nsp-primary text-white rounded-xl font-black text-xs uppercase disabled:opacity-50">{tr("Suivant")}</button>
         </div>
       )}
 
       {step === 2 && (
         <div className="space-y-6 animate-slide-up">
-          <h3 className="text-sm font-black text-nsp-sub uppercase tracking-widest">2. Santé</h3>
-          <input type="number" value={initialKm} onChange={e => setInitialKm(e.target.value)} placeholder="Kilométrage Actuel" className="w-full bg-nsp-input rounded-xl px-4 py-3.5 text-white font-bold outline-none" />
+          <h3 className="text-sm font-black text-nsp-sub uppercase tracking-widest">{tr("2. Santé")}</h3>
+          <input type="number" value={initialKm} onChange={e => setInitialKm(e.target.value)} placeholder={tr("Kilométrage Actuel")} className="w-full bg-nsp-input rounded-xl px-4 py-3.5 text-white font-bold outline-none" />
           <div className="space-y-3">
-            <StateSelector label="Pneus" value={tiresState} onChange={setTiresState} />
-            <StateSelector label="Freins" value={brakesState} onChange={setBrakesState} />
-            <StateSelector label="Moteur" value={engineState} onChange={setEngineState} />
-            <StateSelector label="Intérieur" value={interiorState} onChange={setInteriorState} />
+            <StateSelector label={tr("Pneus")} value={tiresState} onChange={setTiresState} />
+            <StateSelector label={tr("Freins")} value={brakesState} onChange={setBrakesState} />
+            <StateSelector label={tr("Moteur")} value={engineState} onChange={setEngineState} />
+            <StateSelector label={tr("Intérieur")} value={interiorState} onChange={setInteriorState} />
           </div>
-          <button onClick={() => setStep(3)} disabled={!isStep2Valid} className="w-full py-4 bg-nsp-primary text-white rounded-xl font-black text-xs uppercase">Suivant</button>
+          <button onClick={() => setStep(3)} disabled={!isStep2Valid} className="w-full py-4 bg-nsp-primary text-white rounded-xl font-black text-xs uppercase">{tr("Suivant")}</button>
         </div>
       )}
 
       {step === 3 && (
         <div className="space-y-6 animate-slide-up pb-20">
-          <h3 className="text-sm font-black text-nsp-sub uppercase tracking-widest">3. Photos Certifiées</h3>
+          <h3 className="text-sm font-black text-nsp-sub uppercase tracking-widest">{tr("3. Photos Certifiées")}</h3>
           
           <div className="relative w-full h-16 rounded-xl border-2 border-dashed flex items-center justify-center gap-3 transition-all overflow-hidden bg-nsp-input">
-             {grayCard ? <><img src={safeBase64ToBlobUrl(grayCard)} className="absolute inset-0 w-full h-full object-cover opacity-30" referrerPolicy="no-referrer" /><span className="text-white font-black text-[10px] relative z-10">Carte Grise OK</span></> : <><ScanLine size={20} className="text-white"/><span className="text-white text-xs font-bold">Scanner Carte Grise</span></>}
+             {grayCard ? <><img src={safeBase64ToBlobUrl(grayCard)} className="absolute inset-0 w-full h-full object-cover opacity-30" referrerPolicy="no-referrer" /><span className="text-white font-black text-[10px] relative z-10">{tr("Carte Grise OK")}</span></> : <><ScanLine size={20} className="text-white"/><span className="text-white text-xs font-bold">{tr("Scanner Carte Grise")}</span></>}
              <PhotoPicker disabled={isProcessing || saving} onFile={file => handleFileChange(file, 'grayCard')} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             {(['front', 'back', 'left', 'right'] as const).map(angle => (
               <div key={angle} className={`relative aspect-square rounded-xl border border-dashed flex flex-col items-center justify-center overflow-hidden bg-nsp-input ${photos[angle] ? 'border-green-500' : 'border-nsp-border'}`}>
-                {photos[angle] ? <img src={safeBase64ToBlobUrl(photos[angle]!)} className="absolute inset-0 w-full h-full object-cover" referrerPolicy="no-referrer" /> : <><Camera size={20} className="text-nsp-sub"/><span className="text-[10px] text-nsp-sub uppercase font-black">{angle === 'front' ? 'AVANT' : angle === 'back' ? 'ARRIÈRE' : angle === 'left' ? 'GAUCHE' : 'DROIT'}</span></>}
+                {photos[angle] ? <img src={safeBase64ToBlobUrl(photos[angle]!)} className="absolute inset-0 w-full h-full object-cover" referrerPolicy="no-referrer" /> : <><Camera size={20} className="text-nsp-sub"/><span className="text-[10px] text-nsp-sub uppercase font-black">{angle === 'front' ? tr('AVANT') : angle === 'back' ? tr('ARRIÈRE') : angle === 'left' ? tr('GAUCHE') : 'DROIT'}</span></>}
                 <PhotoPicker disabled={isProcessing || saving} onFile={file => handleFileChange(file, angle)} />
               </div>
             ))}
           </div>
 
           <div className={`relative w-full aspect-video rounded-xl border border-dashed flex flex-col items-center justify-center overflow-hidden bg-nsp-input ${photos.engine ? 'border-green-500' : 'border-nsp-border'}`}>
-             {photos.engine ? <img src={safeBase64ToBlobUrl(photos.engine)} className="absolute inset-0 w-full h-full object-cover" referrerPolicy="no-referrer" /> : <><Activity size={24} className="text-nsp-primary"/><span className="text-xs text-nsp-sub font-bold mt-2">Photo Compartiment Moteur</span></>}
+             {photos.engine ? <img src={safeBase64ToBlobUrl(photos.engine)} className="absolute inset-0 w-full h-full object-cover" referrerPolicy="no-referrer" /> : <><Activity size={24} className="text-nsp-primary"/><span className="text-xs text-nsp-sub font-bold mt-2">{tr("Photo Compartiment Moteur")}</span></>}
              <PhotoPicker disabled={isProcessing || saving} onFile={file => handleFileChange(file, 'engine')} />
           </div>
 
-          <button onClick={async () => {if(saving)return;setSaving(true);try {await onSave({ id: carId, ownerId: '', name: carName, type: vehicleType, plate, firstRegistrationDate: firstRegDate, fuelType, initialKm: parseInt(initialKm), grayCardUrl: grayCard, photos, initialState: { tires: tiresState, brakes: brakesState, body: bodyState, interior: interiorState, engine: engineState } });} catch {onNotify('error','Garage','Enregistrement non confirmé. Vérifiez la connexion et la taille des photos avant de réessayer.');} finally {setSaving(false);}}} disabled={!isStep3Valid||saving} className="w-full py-5 bg-nsp-primary text-white rounded-2xl font-black text-xs uppercase shadow-xl mt-6">ENTRER AU GARAGE</button>
+          <button onClick={async () => {if(saving)return;setSaving(true);try {await onSave({ id: carId, ownerId: '', name: carName, type: vehicleType, plate, firstRegistrationDate: firstRegDate, fuelType, initialKm: Number(initialKm), readings:[{day:dayInParis(),km:Number(initialKm),source:'manual'}], grayCardUrl: grayCard, photos, initialState: { tires: tiresState, brakes: brakesState, body: bodyState, interior: interiorState, engine: engineState } });} catch {onNotify('error','Garage','Enregistrement non confirmé. Vérifiez la connexion et la taille des photos avant de réessayer.');} finally {setSaving(false);}}} disabled={!isStep3Valid||saving} className="w-full py-5 bg-nsp-primary text-white rounded-2xl font-black text-xs uppercase shadow-xl mt-6">{tr("ENTRER AU GARAGE")}</button>
         </div>
       )}
     </div>

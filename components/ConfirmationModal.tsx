@@ -1,3 +1,4 @@
+import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 import React from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 

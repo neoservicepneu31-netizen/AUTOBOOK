@@ -1,3 +1,5 @@
+declare const __AUTOBOOK_WEB__: {projectId:string};
+import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 import { ConfirmCheck } from './ConfirmCheck';
 import { pushPlan } from '../services/prevention.js';
 
@@ -121,10 +123,10 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
   const handleEnableNotifications = async () => {
     const granted = await requestNotificationPermission().catch(()=>false);
     setShowNotifyPrompt(false);
-    const sent = granted && await sendLocalNotification('AutoBook', 'Test des rappels sur cet appareil');
-    onNotify(sent ? 'success' : 'info', 'Notifications', sent ?
-      'Test transmis au système. Vérifiez son affichage sur cet appareil.' :
-      'Notifications indisponibles. Vérifiez les autorisations ou utilisez votre agenda.');
+    const sent = granted && await sendLocalNotification('AutoBook', tr("Test des rappels sur cet appareil"));
+    onNotify(sent ? 'success' : 'info', tr("Notifications"), sent ?
+      tr("Test transmis au système. Vérifiez son affichage sur cet appareil.") :
+      tr("Notifications indisponibles. Vérifiez les autorisations ou utilisez votre agenda."));
   };
 
   const [pushState, setPushState] = useState<'loading'|'off'|'on'|'unsupported'|'offline'>('loading');
@@ -155,7 +157,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
     const listener=(e:MessageEvent)=>{
       if(e.data?.type==='AUTOBOOK_PUSH_RECEIVED') {
         received.current=true;
-        onNotify('success','Test reçu','Cet appareil a reçu le message du serveur et demandé son affichage au système.');
+        onNotify('success',tr("Test reçu"),tr("Cet appareil a reçu le message du serveur et demandé son affichage au système."));
       }
     };
     navigator.serviceWorker.addEventListener('message',listener);
@@ -168,7 +170,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
     let created: PushSubscription|null=null;
     try {
       if (!remove && !(await requestNotificationPermission())) {
-        onNotify('info','Autorisation nécessaire','Autorisez les notifications dans les réglages de cet appareil.');
+        onNotify('info',tr("Autorisation nécessaire"),tr("Autorisez les notifications dans les réglages de cet appareil."));
         return;
       }
       const reg=await getWorker();
@@ -179,7 +181,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
           await sub.unsubscribe().catch(()=>false);
         }
         setPushState('off');
-        onNotify('success','Rappels désactivés','Cet appareil est retiré des envois du serveur.');
+        onNotify('success',tr("Rappels désactivés"),tr("Cet appareil est retiré des envois du serveur."));
         return;
       }
       const status=await cloud.pushRequest('status',sub);
@@ -204,11 +206,11 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
       }
       created=null;
       setPushState('on');
-      if(!received.current) onNotify('success','Test envoyé','Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil.');
+      if(!received.current) onNotify('success',tr("Test envoyé"),tr("Le service de notification a accepté le test. Vérifiez son affichage sur cet appareil."));
     } catch (e) {
       if (created) await created.unsubscribe().catch(()=>false);
-      onNotify('error','Rappels',e instanceof Error && e.message.startsWith('410-expired-')?'Le service a refusé cet abonnement. Fermez puis rouvrez le navigateur et réessayez.':e instanceof Error && e.message==='429'?'Patientez 30 secondes entre deux tests.':
-        'Activation non confirmée. Vérifiez la connexion et les autorisations. '+(e instanceof Error && /^[0-9]{3}-[a-z]+-\d*$/.test(e.message)?e.message:''));
+      onNotify('error',tr("Rappels"),e instanceof Error && e.message.startsWith('410-expired-')?tr("Le service a refusé cet abonnement. Fermez puis rouvrez le navigateur et réessayez."):e instanceof Error && e.message==='429'?tr("Patientez 30 secondes entre deux tests."):
+        (tr("Activation non confirmée. Vérifiez la connexion et les autorisations.")+" ")+(e instanceof Error && /^[0-9]{3}-[a-z]+-\d*$/.test(e.message)?e.message:''));
     } finally {setPushBusy(false);}
   };
 
@@ -238,6 +240,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
   const [question,setQuestion]=useState('');
   const [ticketStatus,setTicketStatus]=useState('loading');
   const [reloadTicket,setReloadTicket]=useState(0);
+  const [language,setLanguage]=useState(currentLocale);
   const [tab,setTab]=useState(location.hash==='#rappels'?'reminders':'garage');
   useEffect(()=>{
     setTicket(null);setQuestion('');
@@ -270,46 +273,68 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
   const totalAlerts=vehicles.reduce((sum,v)=>sum+v.alerts,0);
   const notices=()=>setIsNotificationsModalOpen(true);
   return (
-    <div className="ab-client pb-16">
+    <div lang={currentLocale()} className="ab-client pb-16">
       <header className="ab-head">
         <span className="ab-logo"><Shield size={39} strokeWidth={1.6}/><CarIcon size={20}/></span>
-        <div className="min-w-0 flex-1"><h1>Mon garage</h1><p className="truncate">{user.name || 'AutoBook'}</p></div>
-        <button className="ab-outline" onClick={onLogout}>Déconnexion</button>
+        <div className="min-w-0 flex-1"><h1>{tr("Mon garage")}</h1><p className="truncate">{user.name || 'AutoBook'}</p></div>
+        <button className="ab-outline" onClick={onLogout}>{tr("Déconnexion")}</button>
       </header>
       <main className="ab-body">
-        <nav className="ab-tabs" aria-label="Mon espace">
-          <button aria-pressed={tab==='garage'} onClick={()=>setTab('garage')}><CarIcon/>Garage</button>
-          <button aria-pressed={tab==='reminders'} onClick={()=>setTab('reminders')}><BellRing/>Rappels{syncWarning?' !':''}</button>
-          <button aria-pressed={tab==='account'} onClick={()=>setTab('account')}><UserRound/>Compte</button>
-          <button onClick={onAddCar}><Plus/>Ajouter un véhicule</button>
-          <button onClick={onBuyCar}><DownloadCloud/>Recevoir {pendingCount>0 && '('+pendingCount+')'}</button>
+        {typeof __AUTOBOOK_WEB__!=='undefined' && __AUTOBOOK_WEB__.projectId==='autobook-test-nsp' && (
+          <details className="rounded-2xl border border-amber-300/30 bg-amber-300/5 p-4 text-sm text-white">
+            <summary className="cursor-pointer font-semibold">
+              <span className="text-amber-200">Premium · </span>
+              {{fr:'Budget par véhicule',en:'Budget by vehicle',es:'Gastos por vehículo'}[language]}
+            </summary>
+            <p className="mt-2 text-xs text-gray-300">{{fr:'Total des montants enregistrés, toutes dates confondues.',en:'Recorded amounts across all dates.',es:'Importes registrados de todas las fechas.'}[language]}</p>
+            {!vehicles.length&&<p className="mt-3">{{fr:'Ajoutez un véhicule pour commencer.',en:'Add a vehicle to start.',es:'Añade un vehículo para empezar.'}[language]}</p>}
+            {vehicles.map(({car,docs})=>{
+              const total=(type:string)=>docs.filter(d=>d.type===type&&Number.isFinite(d.price)).reduce((sum,d)=>sum+Math.round(d.price*100),0);
+              const money=(cents:number)=>new Intl.NumberFormat(language,{style:'currency',currency:'EUR'}).format(cents/100);
+              const fuel=total('fuel'), service=total('maintenance');
+              return <button key={car.id} type="button" className="mt-3 w-full border-t border-white/10 pt-3 text-left" onClick={()=>onSelectCar(car.id)}>
+                <span className="flex justify-between gap-2"><strong className="truncate">{car.name}</strong><strong>{money(service+fuel)}</strong></span>
+                <span className="block mt-1 text-xs text-gray-300">{{fr:'Entretien',en:'Service',es:'Mantenimiento'}[language]} {money(service)} · {{fr:'Carburant',en:'Fuel',es:'Combustible'}[language]} {money(fuel)}</span>
+              </button>
+            })}
+          </details>
+        )}
+        <div className="ab-languages" role="group" aria-label={{fr:'Langue',en:'Language',es:'Idioma'}[language]}>
+          {(['fr','en','es'] as const).map(code=><button type="button" lang={code} key={code} aria-pressed={language===code} onClick={()=>{selectLocale(code);setLanguage(code)}}>{{fr:'Français',en:'English',es:'Español'}[code]}</button>)}
+        </div>
+        <nav className="ab-tabs" aria-label={tr("Mon espace")}>
+          <button aria-pressed={tab==='garage'} onClick={()=>setTab('garage')}><CarIcon/>{tr("Garage")}</button>
+          <button aria-pressed={tab==='reminders'} onClick={()=>setTab('reminders')}><BellRing/>{tr("Rappels")}{syncWarning?' !':''}</button>
+          <button aria-pressed={tab==='account'} onClick={()=>setTab('account')}><UserRound/>{tr("Compte")}</button>
+          <button onClick={onAddCar}><Plus/>{tr("Ajouter un véhicule")}</button>
+          <button onClick={onBuyCar}><DownloadCloud/>{tr("Recevoir")} {pendingCount>0 && '('+pendingCount+')'}</button>
         </nav>
-        {syncWarning && <button className="mt-3 text-sm text-amber-300" onClick={()=>setTab('reminders')}>Rappels à vérifier sur cet appareil →</button>}
+        {syncWarning && <button className="mt-3 text-sm text-amber-300" onClick={()=>setTab('reminders')}>{tr("Rappels à vérifier sur cet appareil →")}</button>}
         {tab==='garage' && <>
-          <div className="ab-section"><h2>Vue d’ensemble</h2><button className="ab-small" onClick={onRefresh}><RefreshCw size={14}/>Actualiser</button></div>
+          <div className="ab-section"><h2>{tr("Vue d’ensemble")}</h2><button className="ab-small" onClick={onRefresh}><RefreshCw size={14}/>{tr("Actualiser")}</button></div>
           <div className="ab-stats">
-            <div><CarIcon/><span>Véhicules<b>{vehicles.length}</b></span></div>
-            <div><FileText/><span>Factures<b>{vehicles.reduce((sum,v)=>sum+v.docs.length,0)}</b></span></div>
-            <button onClick={()=>setTab('reminders')}><CalendarClock/><span>Rappels<b>{totalAlerts}</b></span></button>
-            <button onClick={notices}><Bell/><span>Non lus<b>{unreadCount}</b></span></button>
+            <div><CarIcon/><span>{tr("Véhicules")}<b>{vehicles.length}</b></span></div>
+            <div><FileText/><span>{tr("Factures")}<b>{vehicles.reduce((sum,v)=>sum+v.docs.length,0)}</b></span></div>
+            <button onClick={()=>setTab('reminders')}><CalendarClock/><span>{tr("Rappels")}<b>{totalAlerts}</b></span></button>
+            <button onClick={notices}><Bell/><span>{tr("Non lus")}<b>{unreadCount}</b></span></button>
           </div>
-          <div className="ab-section"><h2>Mes véhicules</h2><button className="ab-link" onClick={notices}><Bell size={15}/> Notifications</button></div>
-          {!vehicles.length && <div className="ab-empty"><CarIcon size={40}/><strong>Votre garage est vide</strong><p>Ajoutez votre premier véhicule ou acceptez une invitation de cession.</p><button className="ab-small" onClick={onAddCar}>Ajouter un véhicule</button></div>}
+          <div className="ab-section"><h2>{tr("Mes véhicules")}</h2><button className="ab-link" onClick={notices}><Bell size={15}/> {tr("Notifications")}</button></div>
+          {!vehicles.length && <div className="ab-empty"><CarIcon size={40}/><strong>{tr("Votre garage est vide")}</strong><p>{tr("Ajoutez votre premier véhicule ou acceptez une invitation de cession.")}</p><button className="ab-small" onClick={onAddCar}>{tr("Ajouter un véhicule")}</button></div>}
           {vehicles.map(({car,docs,health,alerts})=>
             <article key={car.id} className="ab-car">
               <button className="ab-car-main" onClick={()=>onSelectCar(car.id)}>
                 <span className="ab-thumb">{(car.photos?.front || car.photos?.left || car.photos?.right || car.photos?.back) ? <img src={car.photos.front || car.photos.left || car.photos.right || car.photos.back || undefined} alt="" referrerPolicy="no-referrer"/> : car.type==='motorcycle'?<Bike size={35}/>:<CarIcon size={35}/>}</span>
                 <span className="min-w-0"><strong>{car.name}</strong><span className="ab-plate">{car.plate}</span>
-                  <span className="ab-mile"><Gauge size={14}/>{health.currentKm.toLocaleString('fr-FR')} km {car.fuelType && ' · '+car.fuelType}</span></span>
+                  <span className="ab-mile"><Gauge size={14}/>{health.currentKm.toLocaleString(tr("fr-FR"))} km {car.fuelType && ' · '+tr(car.fuelType)}</span></span>
                 <ChevronRight className="text-gray-300" size={18}/>
               </button>
               <div className="ab-tools">
-                <button onClick={()=>onViewInvoices(car.id)}><FolderOpen size={16}/>Factures ({docs.length})</button>
-                <button onClick={()=>setTab('reminders')} className={alerts?'text-amber-300':'text-gray-300'}><Bell size={15}/>{alerts} rappel{alerts>1?'s':''}</button>
-                <button aria-label={'Supprimer '+car.name} onClick={()=>onDeleteCar(car.id)}><Trash2 size={16}/></button>
+                <button onClick={()=>onViewInvoices(car.id)}><FolderOpen size={16}/>{tr("Factures (")}{docs.length})</button>
+                <button onClick={()=>setTab('reminders')} className={alerts?'text-amber-300':'text-gray-300'}><Bell size={15}/>{alerts} {tr(alerts===1?'rappel':'rappels')}</button>
+                <button aria-label={(tr("Supprimer")+" ")+car.name} onClick={()=>onDeleteCar(car.id)}><Trash2 size={16}/></button>
               </div>
             </article>)}
-          <details className="ab-news"><summary>Le journal AutoBook</summary>
+          <details className="ab-news"><summary>{tr("Le journal AutoBook")}</summary>
         {/* News Feed */}
         <div className="space-y-6">
            <div className="flex gap-5 overflow-x-auto no-scrollbar pb-6 -mx-2 px-2 scroll-smooth">
@@ -331,7 +356,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
                     <p className="text-gray-300 text-[10px] leading-relaxed line-clamp-2 font-medium">{article.summary}</p>
                     <div className="mt-5 flex items-center justify-between border-t border-white/5 pt-4">
                        <span className="text-[8px] text-gray-600 font-black uppercase tracking-widest">{article.date}</span>
-                       <span className="text-[9px] text-nsp-primary font-black uppercase flex items-center gap-1 group-hover:translate-x-1 transition-transform">Consulter <ArrowRight size={12}/></span>
+                       <span className="text-[9px] text-nsp-primary font-black uppercase flex items-center gap-1 group-hover:translate-x-1 transition-transform">{tr("Consulter")} <ArrowRight size={12}/></span>
                     </div>
                   </div>
                 </div>
@@ -343,47 +368,47 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
           </details>
         </>}
         {tab==='reminders' && <div className="space-y-4">
-          <div className="ab-section"><h2>Mes rappels</h2><button className="ab-small" onClick={notices}><Bell size={15}/> Non lus ({unreadCount})</button></div>
+          <div className="ab-section"><h2>{tr("Mes rappels")}</h2><button className="ab-small" onClick={notices}><Bell size={15}/> {tr("Non lus (")}{unreadCount})</button></div>
           {vehicles.map(({car,alerts,health})=><section key={car.id} className="rounded-3xl bg-nsp-card p-4 space-y-3">
             <div className="ab-row">
-            <button onClick={()=>onSelectCar(car.id)}><strong>{car.name} · {car.plate}</strong><span>{alerts} rappel{alerts>1?'s':''} · Ouvrir le suivi</span></button>
-            {visibleNotices.some(n=>n.carId===car.id&&!n.read)&&<button className="ab-link" onClick={()=>cloud.markAllCarNotificationsAsRead(car.id,user.id)}>Marquer comme lu</button>}
+            <button onClick={()=>onSelectCar(car.id)}><strong>{car.name} · {car.plate}</strong><span>{alerts} {tr(alerts===1?'rappel':'rappels')} {tr("· Ouvrir le suivi")}</span></button>
+            {visibleNotices.some(n=>n.carId===car.id&&!n.read)&&<button className="ab-link" onClick={()=>cloud.markAllCarNotificationsAsRead(car.id,user.id)}>{tr("Marquer comme lu")}</button>}
             </div>
             {health.pendingTasks.filter(t=>t.id.startsWith('check_')).map(t=>
               <div key={t.id} className="border-t border-white/10 pt-3 space-y-2">
-                <p className="text-white font-semibold text-sm">{t.label}</p>
+                <p className="text-white font-semibold text-sm">{displayLabel(t.label)}</p>
                 <ConfirmCheck carId={car.id} userId={user.id} title={t.label} notificationId={t.notificationId}/>
               </div>)}
             {health.checks.some(c=>c.due&&!health.pendingTasks.some(t=>t.id===c.id)) &&
               <div aria-live="polite" className="border-t border-white/10 pt-3 space-y-3">
-                <h3 className="text-sm font-bold text-white">Prochains contrôles</h3>
+                <h3 className="text-sm font-bold text-white">{tr("Prochains contrôles")}</h3>
                 {health.checks.filter(c=>c.due&&!health.pendingTasks.some(t=>t.id===c.id)).map(c=>
                   <div key={c.id} className="text-xs text-gray-300">
-                    <p>{c.label}</p>
-                    {c.last && <span className="text-emerald-400">Contrôlé le {c.last.split('-').reverse().join('/')} · </span>}
-                    <span>Rappel le {c.due!.split('-').reverse().join('/')}</span>
+                    <p>{displayLabel(c.label)}</p>
+                    {c.last && <span className="text-emerald-400">{tr("Contrôlé le")} {c.last.split('-').reverse().join('/')} · </span>}
+                    <span>{tr("Rappel le")} {c.due!.split('-').reverse().join('/')}</span>
                   </div>)}
               </div>}
           </section>)}
         <section className="bg-nsp-card p-5 rounded-3xl space-y-3 text-white">
-          <h4 className="font-bold">Rappels d’entretien</h4>
-          <p className="text-sm">Pression un mois après montage puis tous les 15 jours. Huile, liquide de frein et refroidissement chaque mois.</p>
-          <p className="text-xs text-gray-300">Vidange à J−15 et contrôle technique à J−30 selon les factures. Vérifiez les dates du constructeur et du procès-verbal. L’agenda exporte seulement les contrôles réguliers.</p>
-          {pushState==='unsupported' ? <p className="text-sm">Sur iPhone, ajoutez AutoBook à l’écran d’accueil depuis Safari puis ouvrez son icône. Sinon, utilisez un navigateur compatible ou votre agenda.</p> :
+          <h4 className="font-bold">{tr("Rappels d’entretien")}</h4>
+          <p className="text-sm">{tr("Pression un mois après montage puis tous les 15 jours. Huile, liquide de frein et refroidissement chaque mois.")}</p>
+          <p className="text-xs text-gray-300">{tr("Vidange à J−15 et contrôle technique à J−30 selon les factures. Vérifiez les dates du constructeur et du procès-verbal. L’agenda exporte seulement les contrôles réguliers.")}</p>
+          {pushState==='unsupported' ? <p className="text-sm">{tr("Sur iPhone, ajoutez AutoBook à l’écran d’accueil depuis Safari puis ouvrez son icône. Sinon, utilisez un navigateur compatible ou votre agenda.")}</p> :
           <div className="space-y-2">
-            <p className="text-sm" role="status">{pushState==='loading'?'Vérification de cet appareil…':pushState==='on'?
-              (scheduled?'Rappels activés, même application fermée.':'Abonnement de test · envoi automatique inactif.'):
-              pushState==='offline'?'État de l’abonnement indisponible.':'Rappels à distance désactivés sur cet appareil.'}</p>
-            {syncWarning && <p className="text-sm text-amber-300" role="status">Synchronisation des rappels à distance non confirmée. Vérifiez les dates dans votre garage et actualisez pour réessayer.</p>}
-            <p className="text-xs text-gray-300">En activant, vous acceptez un test immédiat et le stockage privé de votre abonnement, des types de contrôle et des dates. Les factures restent dans le dossier. La déconnexion retire cet appareil.</p>
+            <p className="text-sm" role="status">{pushState==='loading'?tr("Vérification de cet appareil…"):pushState==='on'?
+              (scheduled?tr("Rappels activés, même application fermée."):tr("Abonnement de test · envoi automatique inactif.")):
+              pushState==='offline'?tr("État de l’abonnement indisponible."):tr("Rappels à distance désactivés sur cet appareil.")}</p>
+            {syncWarning && <p className="text-sm text-amber-300" role="status">{tr("Synchronisation des rappels à distance non confirmée. Vérifiez les dates dans votre garage et actualisez pour réessayer.")}</p>}
+            <p className="text-xs text-gray-300">{tr("En activant, vous acceptez un test immédiat et le stockage privé de votre abonnement, des types de contrôle et des dates. Les factures restent dans le dossier. La déconnexion retire cet appareil.")}</p>
             <button disabled={pushBusy || pushState==='loading'} onClick={()=>managePush()} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold disabled:opacity-50">
-              {pushBusy?'En cours…':pushState==='on'?'Tester l’envoi du serveur':'Activer les rappels sur cet appareil'}
+              {pushBusy?tr("En cours…"):pushState==='on'?tr("Tester l’envoi du serveur"):tr("Activer les rappels sur cet appareil")}
             </button>
-            {(pushState==='on'||pushState==='offline') && <button disabled={pushBusy} onClick={()=>managePush(true)} className="ml-2 underline text-sm">Désactiver</button>}
+            {(pushState==='on'||pushState==='offline') && <button disabled={pushBusy} onClick={()=>managePush(true)} className="ml-2 underline text-sm">{tr("Désactiver")}</button>}
           </div>}
           <div className="flex flex-wrap gap-2">
-            <button onClick={handleEnableNotifications} className="border rounded-xl px-3 py-3 text-xs">{showNotifyPrompt ? 'Autoriser le test local' : 'Test local'}</button>
-            <button onClick={downloadCalendar} className="border rounded-xl px-3 py-3 text-xs">Exporter vers l’agenda</button>
+            <button onClick={handleEnableNotifications} className="border rounded-xl px-3 py-3 text-xs">{showNotifyPrompt ? tr("Autoriser le test local") : tr("Test local")}</button>
+            <button onClick={downloadCalendar} className="border rounded-xl px-3 py-3 text-xs">{tr("Exporter vers l’agenda")}</button>
           </div>
         </section>
 
@@ -391,25 +416,24 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
 
         </div>}
         {tab==='account' && <div className="space-y-4">
-          <div className="ab-section"><h2>Mon compte</h2></div>
+          <div className="ab-section"><h2>{tr("Mon compte")}</h2></div>
           <div className="ab-row"><div className="break-all"><strong>{user.name}</strong><span>{user.email}</span></div></div>
-          <button className="ab-small" onClick={notices}><Bell size={16}/>Mes notifications ({unreadCount})</button>
+          <button className="ab-small" onClick={notices}><Bell size={16}/>{tr("Mes notifications (")}{unreadCount})</button>
         <section className="rounded-2xl bg-nsp-card p-4 text-sm text-white space-y-3">
-          <h3 className="font-bold">Assistance AutoBook</h3>
-          <p>Pour un mot de passe oublié, utilise « Mot de passe oublié » à la connexion. Ne transmets jamais de code ni de mot de passe.</p>
-          {ticket?.question && <p className="break-words">Ta demande · {ticket.question}</p>}
-          {ticket?.reply && <p className="break-words whitespace-pre-wrap text-green-300">Réponse du garage · {ticket.reply}</p>}
-          <p role="status">{ticketStatus==='error'?'Assistance indisponible. Actualise pour réessayer.':ticketStatus==='loading'?'Chargement…':ticket?.pending?'Demande en attente de réponse':ticket?.version?'Demande traitée':''}</p>
-          <button className="ab-small" disabled={ticketStatus==='loading'||ticketStatus==='sending'} onClick={()=>setReloadTicket(v=>v+1)}>Actualiser les réponses</button>
-          <label className="block">Ton message
-            <textarea className="block w-full mt-2 p-3 rounded-xl bg-black text-base text-white" rows={4} maxLength={800} value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Explique ce qui ne fonctionne pas…"/>
+          <h3 className="font-bold">{tr("Assistance AutoBook")}</h3>
+          <p>{tr("Pour un mot de passe oublié, utilise « Mot de passe oublié » à la connexion. Ne transmets jamais de code ni de mot de passe.")}</p>
+          {ticket?.question && <p className="break-words">{tr("Ta demande ·")} {ticket.question}</p>}
+          {ticket?.reply && <p className="break-words whitespace-pre-wrap text-green-300">{tr("Réponse du garage ·")} {ticket.reply}</p>}
+          <p role="status">{ticketStatus==='error'?tr("Assistance indisponible. Actualise pour réessayer."):ticketStatus==='loading'?tr("Chargement…"):ticket?.pending?tr("Demande en attente de réponse"):ticket?.version?tr("Demande traitée"):''}</p>
+          <button className="ab-small" disabled={ticketStatus==='loading'||ticketStatus==='sending'} onClick={()=>setReloadTicket(v=>v+1)}>{tr("Actualiser les réponses")}</button>
+          <label className="block">{tr("Ton message")} <textarea className="block w-full mt-2 p-3 rounded-xl bg-black text-base text-white" rows={4} maxLength={800} value={question} onChange={e=>setQuestion(e.target.value)} placeholder={tr("Explique ce qui ne fonctionne pas…")}/>
           </label>
-          {ticket?.version&&<p>Un nouveau message remplace l’échange précédent.</p>}
+          {ticket?.version&&<p>{tr("Un nouveau message remplace l’échange précédent.")}</p>}
           <button className="rounded-xl bg-red-600 px-4 py-3 font-bold disabled:opacity-50" disabled={ticketStatus!=='ready'||!question.trim()} onClick={async ()=>{
             setTicketStatus('sending');
             try {const r=await cloud.manager('ask',{message:question,version:ticket?.version});setTicket(r.ticket);setQuestion('');setTicketStatus('ready');}
-            catch {setTicketStatus('error');onNotify('error','Demande non confirmée','Actualise les réponses et attends une minute avant de réessayer.');}
-          }}>Envoyer au gérant</button>
+            catch {setTicketStatus('error');onNotify('error',tr("Demande non confirmée"),tr("Actualise les réponses et attends une minute avant de réessayer."));}
+          }}>{tr("Envoyer au gérant")}</button>
         </section>
 
         </div>}
@@ -440,20 +464,19 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
                  <div className="flex items-center gap-4 text-gray-500 text-[10px] font-black uppercase tracking-widest">
                     <span className="bg-nsp-input px-3 py-1 rounded-full text-nsp-primary">{selectedArticle.date}</span>
                     <span className="w-1.5 h-1.5 rounded-full bg-gray-800"></span>
-                    <span>{selectedArticle.readTime} de lecture</span>
+                    <span>{selectedArticle.readTime} {tr("de lecture")}</span>
                  </div>
                  <p className="text-gray-300 text-lg font-medium leading-relaxed">{selectedArticle.summary}</p>
                  <div className="h-px bg-white/5 w-full"></div>
                  <p className="text-gray-400 leading-relaxed font-medium">{selectedArticle.content}</p>
                  <div className="bg-nsp-input p-6 rounded-[2rem] border border-white/5 mt-10">
-                   <p className="text-gray-400 leading-relaxed italic text-sm">Article du journal AutoBook. Vérifiez les informations à jour avant toute démarche.</p>
+                   <p className="text-gray-400 leading-relaxed italic text-sm">{tr("Article du journal AutoBook. Vérifiez les informations à jour avant toute démarche.")}</p>
                  </div>
               </div>
            </div>
            <div className="p-6 pb-safe-bottom bg-black/80 backdrop-blur-md border-t border-white/10">
               <button onClick={() => setSelectedArticle(null)} className="w-full bg-nsp-primary text-white py-5 rounded-[2rem] font-black text-xs uppercase tracking-widest shadow-2xl active:scale-95 transition-all">
-                J'ai compris
-              </button>
+                {tr("J'ai compris")} </button>
            </div>
         </div>
       )}

@@ -1,3 +1,4 @@
+import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 import React, { useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { cloud } from '../services/cloudService';
@@ -31,13 +32,13 @@ export function ConfirmCheck({userId,carId,title,notificationId}:Props) {
       }) : notificationId ? cloud.markNotificationAsDone(notificationId) : Promise.reject(Error());
       await Promise.race([write,new Promise((_,reject)=>{timer=setTimeout(reject,12000);})]);
     } catch {
-      setError('Validation non confirmée. Vérifiez la connexion puis réessayez.');
+      setError(tr("Validation non confirmée. Vérifiez la connexion puis réessayez."));
     } finally {clearTimeout(timer);setBusy(false);}
   }
   return <div className="flex-1 min-w-0">
-    <button type="button" disabled={busy} onClick={confirm} aria-label={'Confirmer · '+title}
+    <button type="button" disabled={busy} onClick={confirm} aria-label={(tr("Confirmer ·")+" ")+title}
       className="w-full min-h-[44px] px-3 py-3 bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-60">
-      <CheckCircle2 size={17}/>{busy?'Enregistrement…':Object.values(checkLabels).includes(title)?'J’ai contrôlé':'Marquer comme effectué'}
+      <CheckCircle2 size={17}/>{busy?tr("Enregistrement…"):Object.values(checkLabels).includes(title)?tr("J’ai contrôlé"):tr("Marquer comme effectué")}
     </button>
     {error && <p role="alert" className="text-xs text-red-300 mt-2">{error}</p>}
   </div>;

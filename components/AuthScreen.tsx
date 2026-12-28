@@ -1,3 +1,7 @@
+import {selectLocale,currentLocale} from './clientLocales';
+import { messages, initialLocale, type Locale } from './entryLocales';
+import './entry.css';
+import {Eye,EyeOff} from 'lucide-react';
 
 import React, { useState, useEffect } from 'react';
 import { User } from '../types';
@@ -13,6 +17,13 @@ interface AuthScreenProps {
 type AuthMode = 'login' | 'register' | 'recovery';
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => {
+  const [locale, setLocale] = useState<Locale>(currentLocale);
+  const t = messages[locale];
+  function chooseLanguage(next: Locale) {
+    setLocale(next);
+    setError(null);
+    selectLocale(next);
+  }
   const [mode, setMode] = useState<AuthMode>('login');
   const [isAdminMode, setIsAdminMode] = useState(false);
   const [name, setName] = useState('');
@@ -36,7 +47,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
         catch (e: any) { if(e.code !== 'auth/user-not-found') throw e; }
         setPassword('');
         setMode('login');
-        onNotify('info', 'Lien de réinitialisation', 'Si un compte correspond à cette adresse, vérifiez votre messagerie et vos indésirables. Ne partagez jamais le lien.');
+        onNotify('info', t.sent, t.notice);
         return;
       }
 
@@ -49,19 +60,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
 
       } else {
         // Mode Inscription
-        if (password.length < 12) {
-          throw new Error("Le mot de passe doit contenir au moins 12 caractères.");
+        if (Array.from(password).length < 15) {
+          throw new Error(t.min);
         }
         loggedInUser = await cloud.register(email, password, name);
       }
 
       onLogin({ ...loggedInUser, rememberMe: rememberMe && !isAdminMode });
     } catch (e: any) {
-      const message = mode === 'recovery' ? 'Envoi indisponible. Vérifiez votre adresse et réessayez plus tard.'
-        : ['auth/network-request-failed','unavailable','permission-denied'].includes(e.code) ? 'Connexion au service impossible. Vérifiez le réseau puis réessayez.'
-        : e.code === 'auth/too-many-requests' ? 'Trop de tentatives. Patientez avant de réessayer.'
-        : mode === 'register' ? 'Inscription impossible. Utilisez au moins 12 caractères ou essayez de réinitialiser votre mot de passe.'
-        : 'Connexion refusée. Si vous avez utilisé Google, choisissez « Continuer avec Google ». Sinon, vérifiez votre adresse ou demandez à réinitialiser votre mot de passe AutoBook.';
+      const message = mode === 'recovery' ? t.sendFail
+        : ['auth/network-request-failed','unavailable','permission-denied'].includes(e.code) ? t.offline
+        : e.code === 'auth/too-many-requests' ? t.wait
+        : mode === 'register' ? t.signupFail
+        : t.loginFail;
       setError(message);
     } finally {
       setIsLoading(false);
@@ -80,176 +91,65 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
       else localStorage.removeItem('AUTOBOOK_REMEMBER_ME');
       await cloud.loginWithGoogle();
     } catch (e: any) {
-      const message = e.code==='auth/popup-blocked' ? 'Autorisez la fenêtre Google pour vous connecter.' : 'Connexion Google non confirmée. Réessayez.';
+      const message = e.code==='auth/popup-blocked' ? t.popup : t.googleFail;
       setError(message);
     } finally {
       setIsLoading(false);
     }
   };
 
+  function change(next:AuthMode){
+    setMode(next);setPassword('');setShowPassword(false);setError(null);
+  }
+  const register=mode==='register', recovery=mode==='recovery';
   return (
-    <div className="flex-1 w-full bg-nsp-bg flex flex-col overflow-y-auto min-h-full pb-10">
-      <div className="flex-1 flex flex-col items-center justify-center p-6 space-y-10">
-        <div className="flex flex-col items-center gap-4">
-          <div className={`w-28 h-28 rounded-[2.5rem] border flex items-center justify-center shadow-2xl transition-all duration-500 ${isAdminMode ? 'bg-red-600/10 border-red-500 shadow-red-900/40' : 'bg-nsp-card border-gray-800 shadow-black'}`}>
-             {isAdminMode ? (
-               <ShieldAlert size={56} className="text-red-500 animate-pulse" />
-             ) : (
-               <ShieldCheck size={56} className="text-nsp-primary" />
-             )}
-          </div>
-          <div className="text-center">
-            <h1 className="text-4xl font-black text-white tracking-tighter uppercase leading-none">
-              Auto<span className={isAdminMode ? "text-red-500" : "text-nsp-primary"}>Book</span>
-            </h1>
-            <p className="text-[9px] text-gray-600 font-black uppercase tracking-[0.4em] mt-2">
-              {isAdminMode ? "Terminal de Gestion Pro" : "Votre Carnet de Santé Intelligent"}
-            </p>
-          </div>
+    <main className="entry-ab" lang={locale}>
+      <header>
+        <div className="ea-languages" role="group" aria-label={t.lang}>
+          {(['fr','en','es'] as const).map(code =>
+            <button type="button" key={code} disabled={isLoading} lang={code}
+              aria-pressed={code===locale} onClick={()=>chooseLanguage(code)}>
+              {{fr:'Français',en:'English',es:'Español'}[code]}
+            </button>)}
         </div>
-
-        <div className={`w-full max-w-sm bg-nsp-card p-8 rounded-[3rem] border transition-all duration-500 shadow-2xl ${isAdminMode ? 'border-red-900/50' : 'border-nsp-border'}`}>
-          {!isAdminMode && <div className="flex bg-nsp-input p-1.5 rounded-2xl mb-8">
-             <button type="button" onClick={() => { setMode('login'); setError(null); }} className={`flex-1 py-3 text-[10px] font-black uppercase rounded-xl transition-all ${mode === 'login' ? 'bg-nsp-card text-white shadow-lg' : 'text-gray-500'}`}>Connexion</button>
-             {!isAdminMode && <button type="button" onClick={() => { setMode('register'); setError(null); }} className={`flex-1 py-3 text-[10px] font-black uppercase rounded-xl transition-all ${mode === 'register' ? 'bg-nsp-card text-white shadow-lg' : 'text-gray-500'}`}>S'inscrire</button>}
-          </div>}
-
-          {isAdminMode && mode === 'login' && (
-            <div className="mb-8 text-center">
-               <span className="bg-red-600 text-white text-[8px] font-black px-4 py-1.5 rounded-full uppercase tracking-[0.2em] shadow-lg">Accès Restreint : Administrateur</span>
-            </div>
-          )}
-
-          {error && (
-            <div className="mb-6 p-4 bg-red-900/20 border border-red-500/30 rounded-2xl text-red-500 text-[10px] font-black uppercase flex flex-col gap-3 animate-shake">
-              <div className="flex items-center gap-3">
-                <AlertCircle size={16} /> {error}
-              </div>
-              {!isAdminMode && error.includes("réinitialiser") && (
-                <button 
-                  type="button"
-                  onClick={() => { setMode('recovery'); setPassword(''); setError(null); }}
-                  className="mt-2 bg-white text-black py-2 px-4 rounded-xl text-[9px] font-black hover:bg-gray-200 transition-colors"
-                >
-                  Réinitialiser mon mot de passe
-                </button>
-              )}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-5">
-            {isAdminMode ? <p className="text-sm text-gray-200 text-center">Utilisez le compte Google autorisé du gérant. La console se déconnecte après 15 minutes sans activité.</p> : <>
-            {mode === 'register' && !isAdminMode && (
-              <div className="relative">
-                <UserCircle2 className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-500" size={18} />
-                <input type="text" placeholder="NOM COMPLET" value={name} onChange={e => setName(e.target.value)} className="w-full bg-nsp-input border border-transparent focus:border-nsp-primary rounded-2xl pl-12 pr-4 py-4 text-white text-xs font-bold outline-none transition-all" required />
-              </div>
-            )}
-            <div className="relative">
-              <UserCircle2 className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-500" size={18} />
-              <input 
-                type="email" 
-                placeholder="ADRESSE EMAIL" 
-                value={email} 
-                onChange={e => setEmail(e.target.value)} 
-                className={`w-full bg-nsp-input border border-transparent rounded-2xl pl-12 pr-4 py-4 text-white text-xs font-bold outline-none transition-all ${isAdminMode ? 'focus:border-red-500' : 'focus:border-nsp-primary'}`} 
-                required 
-                autoComplete="email" 
-                autoCapitalize="none"
-              />
-            </div>
-            {mode === 'register' && <p className="text-sm text-gray-300">Choisissez au moins 12 caractères et un mot de passe unique.</p>}
-            {mode === 'recovery' ? <p className="text-sm text-gray-300">Indiquez votre adresse de connexion. Vous choisirez votre nouveau mot de passe depuis le lien reçu. Pour un compte Google, utilisez aussi « Continuer avec Google ».</p> : <div className="relative">
-              <KeyRound className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-500" size={18} />
-              <input 
-                type={showPassword ? "text" : "password"} 
-                placeholder="MOT DE PASSE" 
-                value={password} 
-                onChange={e => setPassword(e.target.value)} 
-                className={`w-full bg-nsp-input border border-transparent rounded-2xl pl-12 pr-12 py-4 text-white text-xs font-bold outline-none transition-all ${isAdminMode ? 'focus:border-red-500' : 'focus:border-nsp-primary'}`} 
-                required={mode !== 'recovery'} 
-                disabled={mode === 'recovery'} 
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-              />
-              <button type="button" aria-label={showPassword?"Masquer le mot de passe":"Afficher le mot de passe"} onClick={() => setShowPassword(!showPassword)} className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white transition-colors">
-                {showPassword ? <Lock size={16} /> : <KeyRound size={16} />}
-              </button>
-            </div>}
-
-            {mode !== 'recovery' && (
-              <div className="flex items-center justify-between">
-                <button type="button" role="checkbox" aria-checked={rememberMe} hidden={isAdminMode} onClick={() => setRememberMe(!rememberMe)} className="flex items-center gap-2 group">
-                  <div className={`w-5 h-5 rounded-lg border flex items-center justify-center transition-all ${rememberMe ? 'bg-nsp-primary border-nsp-primary' : 'bg-nsp-input border-white/10 group-hover:border-nsp-primary'}`}>
-                    {rememberMe && <Check size={12} className="text-white" />}
-                  </div>
-                  <span className="text-[9px] font-black uppercase tracking-widest text-gray-500 group-hover:text-gray-300">Rester connecté</span>
-                </button>
-                
-                {mode === 'login' && (
-                  <button type="button" onClick={() => {setMode('recovery');setPassword('');setError(null)}} className="text-[9px] text-gray-500 font-black uppercase tracking-widest hover:text-nsp-primary transition-colors">
-                    Mot de passe oublié ?
-                  </button>
-                )}
-              </div>
-            )}
-
-            {mode !== 'recovery' && <p className="text-xs text-gray-300">Sur votre téléphone personnel, cochez « Rester connecté » avant de vous connecter par Google ou par mot de passe.</p>}
-            {mode === 'recovery' && (
-              <div className="flex justify-end">
-                <button type="button" onClick={() => setMode('login')} className="text-[9px] text-gray-500 font-black uppercase tracking-widest hover:text-nsp-primary transition-colors">
-                  Retour à la connexion
-                </button>
-              </div>
-            )}
-            
-            <button disabled={isLoading} className={`w-full py-5 rounded-[2rem] font-black text-xs uppercase tracking-widest shadow-2xl active:scale-95 transition-all flex items-center justify-center gap-2 ${isAdminMode ? 'bg-white text-black' : 'bg-nsp-primary text-white'}`}>
-              {isLoading ? (
-                <><RefreshCw size={18} className="animate-spin" /> Vérification...</>
-              ) : mode === 'recovery' ? (
-                <>Envoyer le lien par e-mail <Mail size={18}/></>
-              ) : isAdminMode ? (
-                <>DÉVERROUILLER LA CONSOLE <ArrowRight size={18} /></>
-              ) : mode === 'login' ? (
-                <>OUVRIR MON GARAGE <ArrowRight size={18} /></>
-              ) : mode === 'register' ? (
-                <>CRÉER MON COMPTE <Check size={18} /></>
-              ) : (
-                <>ENVOYER LE LIEN <Mail size={18} /></>
-              )}
-            </button>
-
+        <div className="ea-brand"><img src="/icons/autobook-192.png" width="56" height="56" alt=""/><div><h1>Auto<span>Book</span></h1><p>{isAdminMode?t.console:t.tag}</p></div></div>
+        <svg className="ea-car" viewBox="0 0 420 105" aria-hidden="true">
+          <defs>
+            <linearGradient id="abmetal" x2="0" y2="1"><stop stopColor="#eb6671"/><stop offset=".18" stopColor="#5a1b28"/><stop offset=".46" stopColor="#200f1a"/><stop offset=".54" stopColor="#8e2836"/><stop offset="1" stopColor="#130f16"/></linearGradient>
+            <linearGradient id="abglass"><stop stopColor="#190e18"/><stop offset=".6" stopColor="#4a2d39"/><stop offset="1" stopColor="#140e18"/></linearGradient>
+          </defs>
+          <ellipse cx="212" cy="93" rx="190" ry="5" fill="#08080b"/>
+          <path fill="url(#abmetal)" d="M37 78L32 60 41 45 39 37 83 34Q140 5 186 6Q236 4 293 39Q361 44 380 61L390 82 349 87Q349 48 320 48Q290 47 290 87H131Q131 48 101 48Q71 48 71 87L39 83Z"/>
+          <path fill="url(#abglass)" stroke="#d38489" strokeWidth=".8" d="M99 35Q138 11 177 11L165 36ZM184 11Q228 9 278 39L177 36Z"/>
+          <path fill="none" stroke="#ff9d9f" strokeWidth="1.5" d="M35 44L90 32Q142 4 190 6Q240 7 293 39Q332 42 367 54"/>
+          <path fill="#f7404f" d="M37 49L84 47 69 55 38 56ZM130 78L281 60 253 72Z"/>
+          <path fill="#fff5ec" d="M335 53L377 60 380 66 353 62Z"/>
+          <path fill="#0b0a10" d="M357 72L381 71 385 79 370 79Z"/>
+          {[101,320].map(x=><g key={x} transform={'translate('+x+' 73)'}><circle r="24" fill="#09090d" stroke="#56323b"/><circle r="16" fill="#1e1b23" stroke="#91838d" strokeWidth="2"/>{[0,72,144,216,288].map(a=><path key={a} transform={'rotate('+a+')'} d="M-2 0L-5 -14 1 -16 3 0Z" fill="#958891"/>)}<circle r="5" fill="#16151a"/></g>)}
+        </svg>
+      </header>
+      <section>
+        {isAdminMode ? <div className="ea-info"><ShieldCheck size={30}/><h2>{t.pro}</h2><p>{t.info}</p></div> :
+         recovery ? <div className="ea-info"><Mail size={28}/><h2>{t.forgot}</h2><p>{t.explain}</p></div> :
+         <div className="ea-tabs">{(['login','register'] as const).map(m=><button type="button" key={m} disabled={isLoading} aria-pressed={mode===m} onClick={()=>{if(mode!==m)change(m)}}>{m==='login'?t.login:t.register}</button>)}</div>}
+        {error && <div role="alert" className="ea-error">{error}{!isAdminMode && !recovery && <button type="button" onClick={()=>change('recovery')}>{t.reset}</button>}</div>}
+        <form onSubmit={handleSubmit}>
+          {!recovery && <>
+          <button type="button" className="ea-google" onClick={handleGoogleLogin} disabled={isLoading}><img alt="" width="20" height="20" src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg"/>{t.google}</button>
+          {!isAdminMode && <div className="ea-or">{t.or}</div>}
+          </>}
+          {!isAdminMode && <>
+            {register && <label>{t.name}<span><UserCircle2/><input value={name} onChange={e=>setName(e.target.value)} required autoComplete="name" placeholder="Camille Martin"/></span></label>}
+            <label>{t.email}<span><Mail/><input type="email" autoComplete="email" autoCapitalize="none" required placeholder={t.sample} value={email} onChange={e=>setEmail(e.target.value)}/></span></label>
+            {!recovery && <>
+              <div><label htmlFor="ea-pass">{t.password}</label><div className="ea-field"><KeyRound/><input id="ea-pass" type={showPassword?'text':'password'} required minLength={register?15:undefined} value={password} placeholder={register?t.min:t.your} autoComplete={register?'new-password':'current-password'} onChange={e=>setPassword(e.target.value)}/><button type="button" aria-label={showPassword?t.hide:t.show} onClick={()=>setShowPassword(!showPassword)}>{showPassword?<EyeOff/>:<Eye/>}</button></div></div>
+              <div className="ea-options"><label><input type="checkbox" checked={rememberMe} onChange={e=>setRememberMe(e.target.checked)}/>{t.remember}</label>{!register && <button type="button" onClick={()=>change('recovery')}>{t.forgot}</button>}</div>
             </>}
-            {mode !== 'recovery' && (
-              <div className="space-y-4">
-                {!isAdminMode && <div className="flex items-center gap-4">
-                  <div className="h-px bg-white/5 flex-1"></div>
-                  <span className="text-[8px] text-gray-700 font-black uppercase tracking-widest">OU</span>
-                  <div className="h-px bg-white/5 flex-1"></div>
-                </div>}
-                
-                <button 
-                  type="button" 
-                  onClick={handleGoogleLogin}
-                  disabled={isLoading}
-                  className="w-full py-4 bg-white/5 border border-white/10 rounded-[2rem] text-white font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-3 hover:bg-white/10 transition-all active:scale-95"
-                >
-                  <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" className="w-5 h-5" alt="Google" />
-                  Continuer avec Google
-                </button>
-              </div>
-            )}
-          </form>
-        </div>
-
-        <button disabled={isLoading} onClick={() => { setShowPassword(false); setRememberMe(false); setIsAdminMode(!isAdminMode); setMode('login'); setError(null); setEmail(''); setPassword(''); }} className="group flex flex-col items-center gap-3 transition-all">
-          <div className={`p-4 rounded-2xl border transition-all ${isAdminMode ? 'bg-nsp-primary/10 border-nsp-primary text-nsp-primary' : 'bg-nsp-input border-white/5 text-gray-700 group-hover:text-white'}`}>
-             {isAdminMode ? <UserCircle2 size={24} /> : <LayoutDashboard size={24} />}
-          </div>
-          <span className="text-[9px] font-black uppercase tracking-[0.3em] text-gray-600 group-hover:text-gray-400">
-            {isAdminMode ? 'RETOUR ACCÈS CLIENT' : 'ACCÈS PROFESSIONNEL'}
-          </span>
-        </button>
-      </div>
-    </div>
+            <button type="submit" className="ea-main" disabled={isLoading}>{isLoading?t.loading:recovery?t.send:register?t.register:t.open}<ArrowRight size={19}/></button>
+          </>}
+        </form>
+      </section>
+      <button className="ea-pro" type="button" disabled={isLoading} onClick={()=>{if(!recovery){setRememberMe(false);setIsAdminMode(!isAdminMode);setEmail('');setName('')}change('login')}}>{recovery||isAdminMode?<UserCircle2 size={18}/>:<LayoutDashboard size={17}/>}{recovery?t.back:isAdminMode?t.garage:t.pro}</button>
+    </main>
   );
 };

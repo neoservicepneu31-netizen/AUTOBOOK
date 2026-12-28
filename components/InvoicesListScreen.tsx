@@ -1,3 +1,4 @@
+import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 
 import React, { useState, useMemo } from 'react';
 import { Car, Invoice } from '../types';
@@ -40,15 +41,15 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
 
   const initialDocs = useMemo(() => {
     const docs = [];
-    if (car.insurance?.greenCardUrl) docs.push({ title: "Assurance", url: car.insurance.greenCardUrl, type: "ASSURANCE" });
-    if (car.grayCardUrl) docs.push({ title: 'Carte Grise', url: car.grayCardUrl, type: 'OFFICIEL' });
-    if (car.photos.front) docs.push({ title: 'Angle Avant', url: car.photos.front, type: 'IDENTITÉ' });
-    if (car.photos.back) docs.push({ title: 'Angle Arrière', url: car.photos.back, type: 'IDENTITÉ' });
-    if (car.photos.left) docs.push({ title: 'Angle Gauche', url: car.photos.left, type: 'IDENTITÉ' });
-    if (car.photos.right) docs.push({ title: 'Angle Droit', url: car.photos.right, type: 'IDENTITÉ' });
-    if (car.photos.engine) docs.push({ title: 'Compartiment Moteur', url: car.photos.engine, type: 'MÉCANIQUE' });
+    if (car.insurance?.greenCardUrl) docs.push({ title: tr("Assurance"), url: car.insurance.greenCardUrl, type: tr("ASSURANCE") });
+    if (car.grayCardUrl) docs.push({ title: tr("Carte Grise"), url: car.grayCardUrl, type: tr("OFFICIEL") });
+    if (car.photos.front) docs.push({ title: tr("Angle Avant"), url: car.photos.front, type: tr("IDENTITÉ") });
+    if (car.photos.back) docs.push({ title: tr("Angle Arrière"), url: car.photos.back, type: tr("IDENTITÉ") });
+    if (car.photos.left) docs.push({ title: tr("Angle Gauche"), url: car.photos.left, type: tr("IDENTITÉ") });
+    if (car.photos.right) docs.push({ title: tr("Angle Droit"), url: car.photos.right, type: tr("IDENTITÉ") });
+    if (car.photos.engine) docs.push({ title: tr("Compartiment Moteur"), url: car.photos.engine, type: tr("MÉCANIQUE") });
     car.photos.damages?.forEach((dmg, idx) => {
-      docs.push({ title: `Dommage #${idx + 1}`, url: dmg, type: 'ÉTAT' });
+      docs.push({ title: `${tr("Dommage #")}${idx + 1}`, url: dmg, type: tr("ÉTAT") });
     });
     return docs;
   }, [car]);
@@ -71,15 +72,15 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
   };
 
   return (
-    <div className="ab-client h-[100dvh] flex flex-col w-full relative overflow-hidden">
+    <div lang={currentLocale()} className="ab-client h-[100dvh] flex flex-col w-full relative overflow-hidden">
       <header className="sticky top-0 z-40">
         <div className="ab-head justify-between">
-          <button aria-label="Retour" onClick={onBack} className="p-3 bg-nsp-input rounded-2xl text-nsp-sub"><ArrowLeft size={20}/></button>
+          <button aria-label={tr("Retour")} onClick={onBack} className="p-3 bg-nsp-input rounded-2xl text-nsp-sub"><ArrowLeft size={20}/></button>
           <div className="text-center min-w-0">
-            <h2 className="text-lg font-black text-white uppercase tracking-widest leading-none">Mes factures</h2>
+            <h2 className="text-lg font-black text-white uppercase tracking-widest leading-none">{tr("Mes factures")}</h2>
             <p className="truncate">{car.name}</p>
           </div>
-          <button aria-label="Ajouter une facture" onClick={onAdd} className="p-3 bg-nsp-primary rounded-2xl text-white shadow-lg"><Plus size={20}/></button>
+          <button aria-label={tr("Ajouter une facture")} onClick={onAdd} className="p-3 bg-nsp-primary rounded-2xl text-white shadow-lg"><Plus size={20}/></button>
         </div>
 
         <div className="ab-filters">
@@ -89,7 +90,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
               onClick={() => setFilter(type)}
               aria-pressed={filter===type}
             >
-              {type === 'all' ? 'Tout' : type === 'maintenance' ? 'Entretien' : type === 'fuel' ? 'Carburant' : 'Dossier'}
+              {type === 'all' ? tr("Tout") : type === 'maintenance' ? tr("Entretien") : type === 'fuel' ? tr("Carburant") : tr("Dossier")}
             </button>
           ))}
         </div>
@@ -99,8 +100,8 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
         {filter !== 'dossier' && (
           <div className="ab-panel relative">
             <div className="relative z-10">
-              <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">Dépenses enregistrées</p>
-              <h3 className="text-4xl font-black text-white tracking-tighter">{totalSpend.toLocaleString('fr-FR',{style:'currency',currency:'EUR'})}</h3>
+              <p className="text-[10px] text-gray-400 font-black uppercase tracking-widest mb-1">{tr("Dépenses enregistrées")}</p>
+              <h3 className="text-4xl font-black text-white tracking-tighter">{totalSpend.toLocaleString(tr("fr-FR"),{style:'currency',currency:'EUR'})}</h3>
               <div className="mt-4 flex items-center gap-2">
                 <Sparkles size={14} className="text-nsp-primary" />
                 <span className="text-[9px] text-nsp-sub font-bold uppercase tracking-widest">{filteredInvoices.length} justificatif{filteredInvoices.length>1 ? 's' : ''} · {car.plate}</span>
@@ -135,7 +136,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
           ) : filteredInvoices.length === 0 ? (
             <div className="py-20 text-center border-2 border-dashed border-nsp-border rounded-[2.5rem] bg-nsp-card/30">
               <Database size={40} className="mx-auto text-gray-800 mb-4" />
-              <p className="text-gray-600 text-[10px] font-black uppercase tracking-widest">Aucune pièce archivée</p>
+              <p className="text-gray-600 text-[10px] font-black uppercase tracking-widest">{tr("Aucune pièce archivée")}</p>
             </div>
           ) : (
             filteredInvoices.map(inv => (
@@ -157,7 +158,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                       isPDF(inv.imageUrl) ? (
                         <FileText size={24} className="text-red-500" />
                       ) : (
-                        <img src={safeBase64ToBlobUrl(inv.imageUrl)} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" alt="Scan" referrerPolicy="no-referrer" />
+                        <img src={safeBase64ToBlobUrl(inv.imageUrl)} className="w-full h-full object-cover opacity-60 group-hover:opacity-100 transition-opacity" alt={tr("Scan")} referrerPolicy="no-referrer" />
                       )
                     ) : (
                       <div className={`w-full h-full flex items-center justify-center ${inv.type === 'fuel' ? 'text-blue-400' : 'text-nsp-primary'}`}>
@@ -167,7 +168,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   </div>
                   <div className="overflow-hidden">
                     <h4 className="text-white font-bold text-sm uppercase truncate tracking-tight">{inv.title}</h4>
-                    <p className="text-xs text-gray-300 mt-1">{inv.work && <span className="block text-gray-300 whitespace-pre-line">{inv.work}</span>}{inv.date} • {inv.km.toLocaleString()} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
+                    <p className="text-xs text-gray-300 mt-1">{inv.work && <span className="block text-gray-300 whitespace-pre-line">{inv.work}</span>}{inv.date} • {inv.km.toLocaleString(tr('fr-FR'))} KM{inv.type === 'fuel' && !!inv.volume && ' · ' + inv.volume + ' L'}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
@@ -185,14 +186,14 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
         <div className="fixed inset-0 z-[1000] bg-black flex flex-col animate-fade-in overflow-hidden pt-safe-top">
           <header className="flex justify-between items-center p-6 bg-black/80 border-b border-white/10 z-[1001]">
             <button 
-              aria-label="Fermer le document" onClick={() => { setViewingItem(null); setIsZoomed(false); }}
+              aria-label={tr("Fermer le document")} onClick={() => { setViewingItem(null); setIsZoomed(false); }}
               className="p-3 bg-nsp-input rounded-2xl text-white hover:bg-nsp-primary transition-colors shadow-lg"
             >
               <X size={24}/>
             </button>
             <div className="text-center">
                <h3 className="text-white font-black text-xs uppercase tracking-[0.2em] truncate max-w-[150px]">{viewingItem.title}</h3>
-               <p className="text-[9px] text-nsp-primary font-black uppercase mt-1 tracking-widest">Document archivé</p>
+               <p className="text-[9px] text-nsp-primary font-black uppercase mt-1 tracking-widest">{tr("Document archivé")}</p>
             </div>
             <div className="flex gap-2">
               {attachment && !isPDF(viewingItem.url) && (
@@ -203,14 +204,14 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                   {isZoomed ? <Minimize2 size={24}/> : <Maximize2 size={24}/>}
                 </button>
               )}
-              {attachment && <a aria-label="Ouvrir le document" href={attachment} target="_blank" rel="noopener noreferrer" className="p-3 bg-nsp-input rounded-2xl text-white"><Eye size={24}/></a>}
+              {attachment && <a aria-label={tr("Ouvrir le document")} href={attachment} target="_blank" rel="noopener noreferrer" className="p-3 bg-nsp-input rounded-2xl text-white"><Eye size={24}/></a>}
             </div>
           </header>
 
           <div className="flex-1 overflow-hidden flex flex-col items-center justify-center bg-[#050505] p-4">
             <div className={`w-full h-full max-w-4xl bg-nsp-card rounded-[3rem] border border-white/10 shadow-2xl relative overflow-hidden transition-all duration-300 ${isZoomed ? 'scale-150 cursor-zoom-out' : 'cursor-zoom-in'}`}
                  onClick={() => attachment && !isPDF(viewingItem.url) && setIsZoomed(!isZoomed)}>
-              {!attachment ? <p className="p-8 text-white">{viewingItem.url?"Aperçu indisponible.":"Aucune photo ni PDF joint à cette fiche."}</p> : isPDF(viewingItem.url) ? (
+              {!attachment ? <p className="p-8 text-white">{viewingItem.url?tr("Aperçu indisponible."):tr("Aucune photo ni PDF joint à cette fiche.")}</p> : isPDF(viewingItem.url) ? (
                  <div className="w-full h-full bg-black relative flex flex-col items-center justify-center">
                     {isMobile ? (
                       <div className="flex flex-col items-center gap-6 p-10 text-center">
@@ -218,21 +219,20 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                           <FileText size={48} />
                         </div>
                         <div className="space-y-2">
-                          <h4 className="text-white font-black text-sm uppercase tracking-widest">Document PDF</h4>
-                          <p className="text-gray-500 text-[10px] font-medium leading-relaxed">Le visionnage direct des PDF peut être limité sur mobile.</p>
+                          <h4 className="text-white font-black text-sm uppercase tracking-widest">{tr("Document PDF")}</h4>
+                          <p className="text-gray-500 text-[10px] font-medium leading-relaxed">{tr("Le visionnage direct des PDF peut être limité sur mobile.")}</p>
                         </div>
                         <button 
                           onClick={() => window.open(safeBase64ToBlobUrl(viewingItem.url), '_blank')}
                           className="bg-nsp-primary text-white px-10 py-4 rounded-full text-[11px] font-black uppercase flex items-center gap-3 shadow-2xl active:scale-95 transition-all"
                         >
-                          <Eye size={18} /> Ouvrir le PDF
-                        </button>
+                          <Eye size={18} /> {tr("Ouvrir le PDF")} </button>
                       </div>
                     ) : (
                       <iframe 
                         src={safeBase64ToBlobUrl(viewingItem.url) + '#toolbar=0&navpanes=0'} 
                         className="w-full h-full border-0"
-                        title="PDF Doc"
+                        title={tr("PDF Doc")}
                         referrerPolicy="no-referrer"
                       />
                     )}
@@ -246,8 +246,7 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                           }}
                           className="bg-nsp-primary text-white px-8 py-3 rounded-full text-[10px] font-black uppercase flex items-center gap-2 shadow-2xl active:scale-95 transition-all"
                         >
-                          <Eye size={16} /> Plein Écran PDF
-                        </button>
+                          <Eye size={16} /> {tr("Plein Écran PDF")} </button>
                       </div>
                     )}
                  </div>
@@ -268,14 +267,14 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                <div className="grid grid-cols-2 gap-4">
                   {viewingItem.price !== undefined && (
                     <div className="bg-nsp-input p-5 rounded-[1.5rem] border border-white/5">
-                       <p className="text-[9px] text-gray-500 font-black uppercase mb-1 tracking-widest">Coût Entretien</p>
-                       <p className="text-white font-black text-2xl tracking-tighter">{viewingItem.price.toLocaleString()} €</p>
+                       <p className="text-[9px] text-gray-500 font-black uppercase mb-1 tracking-widest">{tr("Coût Entretien")}</p>
+                       <p className="text-white font-black text-2xl tracking-tighter">{viewingItem.price.toLocaleString(tr('fr-FR'))} €</p>
                     </div>
                   )}
                   {viewingItem.km !== undefined && (
                     <div className="bg-nsp-input p-5 rounded-[1.5rem] border border-white/5">
-                       <p className="text-[9px] text-gray-500 font-black uppercase mb-1 tracking-widest">Relevé KM</p>
-                       <p className="text-white font-black text-2xl tracking-tighter">{viewingItem.km.toLocaleString()} KM</p>
+                       <p className="text-[9px] text-gray-500 font-black uppercase mb-1 tracking-widest">{tr("Relevé KM")}</p>
+                       <p className="text-white font-black text-2xl tracking-tighter">{viewingItem.km.toLocaleString(tr('fr-FR'))} KM</p>
                     </div>
                   )}
                </div>
@@ -287,12 +286,10 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                       className="flex-1 bg-red-600/10 text-red-500 p-5 rounded-[2rem] font-black text-[10px] uppercase tracking-widest border border-red-500/20 active:scale-95 transition-all flex items-center justify-center gap-2"
                     >
                       {isDeleting ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
-                      Supprimer
-                    </button>
+                      {tr("Supprimer")} </button>
                   ) : null}
                   <button onClick={() => setViewingItem(null)} className="flex-1 bg-white/10 text-white p-5 rounded-[2rem] font-black text-[10px] uppercase tracking-widest border border-white/10 active:scale-95 transition-all">
-                    Fermer
-                  </button>
+                    {tr("Fermer")} </button>
                </div>
           </div>
         </div>
@@ -306,13 +303,12 @@ export const InvoicesListScreen: React.FC<InvoicesListScreenProps> = ({ car, inv
                 <Trash2 size={32} />
               </div>
             </div>
-            <h3 className="text-xl font-black text-white uppercase tracking-tight mb-2 text-center">Supprimer l'archivage ?</h3>
+            <h3 className="text-xl font-black text-white uppercase tracking-tight mb-2 text-center">{tr("Supprimer l'archivage ?")}</h3>
             <p className="text-gray-400 text-sm font-medium leading-relaxed mb-8 text-center">
-              Voulez-vous vraiment supprimer cet archivage ? Cette action est irréversible.
-            </p>
+              {tr("Voulez-vous vraiment supprimer cet archivage ? Cette action est irréversible.")} </p>
             <div className="flex flex-col gap-3">
-              <button onClick={confirmDelete} className="w-full py-4 bg-red-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg">Supprimer</button>
-              <button onClick={() => setShowDeleteConfirm(false)} className="w-full py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest text-gray-500 hover:text-white">Annuler</button>
+              <button onClick={confirmDelete} className="w-full py-4 bg-red-600 text-white rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg">{tr("Supprimer")}</button>
+              <button onClick={() => setShowDeleteConfirm(false)} className="w-full py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest text-gray-500 hover:text-white">{tr("Annuler")}</button>
             </div>
           </div>
         </div>
