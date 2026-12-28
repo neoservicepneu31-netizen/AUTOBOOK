@@ -53,9 +53,9 @@ export const db = {
     },
     clear: () => {
       sessionData.clear();
-      localStorage.removeItem(KEYS.LAST_EMAIL);
-      localStorage.removeItem(KEYS.SESSION);
-      localStorage.removeItem('AUTOBOOK_REMEMBER_ME');
+      for (const key of [KEYS.LAST_EMAIL,KEYS.SESSION,'AUTOBOOK_REMEMBER_ME']) {
+        try { localStorage.removeItem(key); } catch { /* Storage may be disabled. */ }
+      }
     },
     getLastEmail: () => null,
     setLastEmail: (_email:string) => localStorage.removeItem(KEYS.LAST_EMAIL)

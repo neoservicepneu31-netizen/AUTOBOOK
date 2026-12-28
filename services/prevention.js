@@ -67,12 +67,44 @@ export function checkSchedule(car, events, notices) {
   });
 }
 
+export const pushChecks={...checkLabels,check_odometer:'Relever le kilométrage du véhicule'};
+// Share the same confirmed mileage and service interval across UI and push.
+export function oilThreshold(car,invoices,oil,day=dayInParis()){
+  const valid=k=>Number.isSafeInteger(k)&&k>=0&&k<=9999999;
+  const values=[car.initialKm];
+  for(const r of car.readings||[]) if(validDay(r.day)&&r.day<=day) values.push(r.km);
+  for(const i of invoices) if(i.carId===car.id&&validDay(i.date)&&i.date<=day) values.push(i.km);
+  const km=Math.max(0,...values.filter(valid));
+  const make=(car.name||'').trim().split(/\s+/)[0].toUpperCase();
+  const interval=car.specs?.maintenanceIntervalKm;
+  const fallback=['BMW','AUDI','MERCEDES','PORSCHE'].includes(make)?30000:20000;
+  const base=oil?.invoice.km;
+  const stated=oil?.invoice.nextKm?.oilChange;
+  const target=valid(stated)&&stated>base?stated:valid(base)&&base>0&&car.fuelType!=='electrique'
+    ?base+(valid(interval)&&interval>0?interval:fallback):null;
+  return {km,target,reached:target!==null&&km>=target};
+}
+
+export function reachedKm(event,km){
+  const limit=event.invoice.nextKm?.[event.kind];
+  return ['belt','brakes','coolant'].includes(event.kind) && Number.isSafeInteger(limit)
+    && limit>event.invoice.km && limit<=9999999 && km>=limit;
+}
 export function pushPlan(cars,invoices,notices) {
   return cars.map(car=>{
     const plan=prevention(invoices.filter(i=>i.carId===car.id));
-    const events=plan.map(({kind,alert,due})=>({kind,alert,due}));
+    const today=dayInParis();
+    const meter=oilThreshold(car,invoices,plan.find(e=>e.kind==='oilChange'),today);
+    const events=plan.map(e=>{
+      const {kind,alert,due}=e;
+      if(due>today && (kind==='oilChange'?meter.reached:reachedKm(e,meter.km)))
+        return {kind,alert:today,due,kmReached:true};
+      return {kind,alert,due};
+    });
     if (!Array.isArray(notices)) return {car:String(car.id),events};
     const checks=checkSchedule(car,plan,notices).filter(c=>c.due).map(({id,due})=>({kind:id,due}));
+    const reading=car.readings?.at(-1);
+    if(validDay(reading?.day)) checks.unshift({kind:'check_odometer',due:shift(reading.day,0,30)});
     return {car:String(car.id),events,checks};
   });
 }

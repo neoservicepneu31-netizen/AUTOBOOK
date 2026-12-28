@@ -76,7 +76,8 @@ export async function checkVehicleHealthAndNotify(car: Car, invoices: Invoice[],
     const now = new Date().toISOString();
     const missing = jobs.filter(j => !notices.some(n=>n.carId===car.id && n.title===j.title && (!j.id.startsWith('deadline_') || n.message===j.message) && !n.actionDone));
     if (!missing.length) return;
-    void sendLocalNotification('AutoBook · '+car.plate, missing.map(j=>j.title).join(' · '), lock);
+    // The device lock screen is public. Keep vehicle identifiers in the signed-in view.
+    void sendLocalNotification('AutoBook', 'Un rappel est disponible dans votre carnet.', 'autobook-reminders');
     await Promise.all(missing.map(j=>cloud.sendNotification({...j,
       id:j.id+'_'+userId+'_'+car.id+'_'+now.slice(0,10), userId, carId:car.id,
       date:now, read:false, actionRequired:true, actionDone:false

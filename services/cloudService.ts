@@ -1,3 +1,4 @@
+import {currentLocale} from '../components/clientLocales';
 
 
 import { initializeApp } from 'firebase/app';
@@ -49,7 +50,7 @@ try {
         const app = initializeApp(sameSiteGoogle ? {...config,authDomain:location.hostname} : config);
         db = getFirestore(app, config.firestoreDatabaseId);
         auth = getAuth(app);
-        auth.languageCode = 'fr';
+        auth.languageCode = currentLocale();
         isRealFirebase = true;
         console.log("✅ Firebase Initialisé avec succès");
         
@@ -148,7 +149,7 @@ class CloudConnector {
 
   async verifyEmail(){
     if(!auth.currentUser) throw new Error('Session expirée');
-    auth.languageCode='fr';
+    auth.languageCode=currentLocale();
     await sendEmailVerification(auth.currentUser);
   }
 
@@ -179,7 +180,7 @@ class CloudConnector {
   public async register(email: string, password: string, name: string): Promise<User> {
     if (!this.isConnected()) throw new Error("Cloud non connecté");
     try {
-      if(!name.trim() || name.trim().length>=100 || password.length<12) throw new Error('Inscription invalide');
+      if(!name.trim() || name.trim().length>=100 || Array.from(password).length<15) throw new Error('Inscription invalide');
       const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password);
       const firebaseUser = userCredential.user;
       
@@ -250,7 +251,7 @@ class CloudConnector {
     sessionStorage.removeItem('ab-pro');
   }
 
-  public onAuthStateChanged(callback: (user: User | null, error?:string) => void) {
+  public onAuthStateChanged(callback: (user: User | null, error?:string, retryable?:boolean) => void) {
     if (!this.isConnected()) {
       callback(null);
       return () => {};
@@ -271,8 +272,12 @@ class CloudConnector {
             try {
               const manager=await this.managerProfile(firebaseUser);
               if(auth.currentUser?.uid===firebaseUser.uid)callback(manager);
-            } catch {
-              if(auth.currentUser?.uid!==firebaseUser.uid)return;
+            } catch (error) {
+              if(auth.currentUser!==firebaseUser)return;
+              if((error as {code?:string})?.code==='auth/network-request-failed'){
+                callback(null,'Connexion interrompue',true);
+                return;
+              }
               await signOut(auth);
               sessionStorage.removeItem('ab-pro');
               callback(null,'Accès professionnel non confirmé. Ouvrez Accès professionnel avec le compte Google du gérant.');
@@ -314,6 +319,10 @@ class CloudConnector {
             : code==='permission-denied'
             ? 'Accès au profil refusé. Contactez l’assistance AutoBook.'
             : 'Connexion réussie. Profil temporairement indisponible. Réessayez plus tard.';
+          if(['unavailable','deadline-exceeded','auth/network-request-failed'].includes(code||'')){
+            callback(null,message,true);
+            return;
+          }
           await signOut(auth).catch(()=>{});
           if(!auth.currentUser || auth.currentUser===firebaseUser)callback(null,message);
         }
@@ -344,7 +353,7 @@ class CloudConnector {
     },failed);
   }
 
-  watchGarage(uid:string,changed:()=>void){
+  watchGarage(uid:string,changed:()=>void,unavailable:()=>void){
     let previous:string|undefined;
     return onSnapshot(doc(db,'users',uid),{includeMetadataChanges:true},snapshot=>{
       if(snapshot.metadata.fromCache)return;
@@ -353,16 +362,33 @@ class CloudConnector {
       const next=snapshot.data().garageRevision||'initial';
       if(previous!==undefined && previous!==next) changed();
       previous=next;
-    },()=>{if(auth.currentUser?.uid===uid)void this.logout();});
+    },error=>{
+      if(auth.currentUser?.uid!==uid)return;
+      if(['unavailable','deadline-exceeded'].includes(error.code)) unavailable();
+      else void this.logout();
+    });
   }
 
   async manager(action:string, payload:Record<string,unknown>={}) {
-    const token=await auth.currentUser?.getIdToken();
-    if(!token) throw new Error('Session expirée');
-    const res=await fetch('/api/manager',{method:'POST',redirect:'error',cache:'no-store',
-      signal:AbortSignal.timeout(45000),
-      headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
-      body:JSON.stringify({...payload,action})});
+    const account=auth.currentUser;
+    if(!account) throw new Error('Session expirée');
+    const request=async(force:boolean)=>{
+      const token=await account.getIdToken(force);
+      if(!token || auth.currentUser!==account)throw new Error('Session expirée');
+      const response=await fetch('/api/manager',{method:'POST',redirect:'error',cache:'no-store',
+        signal:AbortSignal.timeout(45000),
+        headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+        body:JSON.stringify({...payload,action})}).catch(error=>{
+          if(action==='session' && (error instanceof TypeError || error?.name==='TimeoutError'))
+            throw Object.assign(new Error('Connexion interrompue'),{code:'auth/network-request-failed'});
+          throw error;
+        });
+      if(auth.currentUser!==account)throw new Error('Session expirée');
+      return response;
+    };
+    let res=await request(false);
+    // Never replay mutations, even when the response is ambiguous.
+    if(res.status===401 && ['session','list'].includes(action))res=await request(true);
     if(!res.ok && action==='delete' && res.status!==401 && res.status!==403){
       const detail=await res.json().catch(()=>({}));
       const steps:Record<string,string>={inventory:'inventaire du garage',storage:'rappels et assistance',lock:'verrouillage du profil',disable:'désactivation de la connexion',documents:'nettoyage des documents',verify:'vérification du garage',profile:'retrait du profil',identity:'suppression de la connexion Firebase'};
@@ -370,7 +396,9 @@ class CloudConnector {
       throw new Error('Arrêt pendant l’étape « '+step+' ». Actualisez la fiche avant de reprendre la suppression.');
     }
     if(!res.ok) throw new Error(res.status===429?'Attendez une minute avant de demander un autre envoi.':res.status===401?'Reconnectez-vous avec Google pour confirmer votre identité.':res.status===403?'Accès gérant refusé.':'Opération non confirmée. Actualisez la console.');
-    return res.json();
+    const result=await res.json();
+    if(auth.currentUser!==account)throw new Error('Session expirée');
+    return result;
   }
 
   async prepareSession(remember: boolean, pro=false) {
@@ -381,7 +409,7 @@ class CloudConnector {
 
   async resetPassword(email: string) {
     if (!this.isConnected() || !navigator.onLine) throw new Error('Connexion indisponible');
-    auth.languageCode = 'fr';
+    auth.languageCode = currentLocale();
     await sendPasswordResetEmail(auth, email.trim());
   }
 

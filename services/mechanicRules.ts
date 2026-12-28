@@ -1,4 +1,4 @@
-import { checkSchedule, prevention, kinds, dayInParis, shift, validDay } from './prevention.js';
+import { reachedKm, oilThreshold, checkSchedule, prevention, kinds, dayInParis, shift, validDay } from './prevention.js';
 
 import type { Invoice, Car, AppNotification } from '../types';
 
@@ -43,9 +43,10 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const upcomingDeadlines: MaintenanceStatus['upcomingDeadlines'] = [];
 
   invoices=invoices.filter(i=>i.carId===car.id && validDay(i.date) && i.date<=dayInParis(today));
-  const currentKm = Math.max(0, ...[car.initialKm, ...invoices.map(i=>i.km)].filter(Number.isFinite));
   const maintenance = invoices.filter(i=>i.type==='maintenance');
   const plan=prevention(maintenance);
+  const oil=plan.find(e=>e.kind==='oilChange');
+  const {km:currentKm,reached}=oilThreshold(car,invoices,oil,dayInParis(today));
   const tireEvent=plan.find(e=>e.kind==='tires');
   const checks=checkSchedule(car,plan,notifications);
   for (const {id,label,due,basis} of checks) {
@@ -53,12 +54,6 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   }
 
   const make = car.name.split(' ')[0].toUpperCase();
-  let maintenanceIntervalKm = BASE_RULES.REVISION_KM;
-  
-  if (['RENAULT', 'PEUGEOT', 'CITROEN'].includes(make)) maintenanceIntervalKm = 20000;
-  if (['BMW', 'AUDI', 'MERCEDES', 'PORSCHE'].includes(make)) maintenanceIntervalKm = 30000;
-  if (car.fuelType === 'electrique') maintenanceIntervalKm = 30000;
-
   // --- 1. CALCUL DU SCORE DE SANTÉ (COEFFICIENT IA) ---
   let healthScore = 100;
 
@@ -71,9 +66,12 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   if (currentKm > 200000) healthScore -= 10;
 
   // Impact entretien (Révision)
-  const oil=plan.find(e=>e.kind==='oilChange');
   const lastRevision=oil?.invoice as Invoice|undefined;
   for (const e of plan) {
+    if(reachedKm(e,currentKm)){
+      pendingTasks.push({id:e.kind+'_'+e.due,label:e.label+' — kilométrage atteint',severity:'high',basis:String(e.invoice.nextKm[e.kind])+' km'});
+      continue;
+    }
     if (e.kind==='tires'||e.kind==='inspection'||e.alert>dayInParis(today)) continue;
     if (e.due>dayInParis(today)) upcomingDeadlines.push({id:e.kind+'_'+e.due,label:e.label,date:e.due.split('-').reverse().join('/'),type:'REVISION'});
     else if (e.kind!=='oilChange') pendingTasks.push({id:e.kind+'_'+e.due,label:e.label+' · '+e.due,severity:'low',basis:'Échéance indiquée sur la facture'});
@@ -82,8 +80,8 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   let oilStatus = car.fuelType==='electrique' ? 'Électrique' : 'Vidange non documentée';
   if (lastRevision) {
     const revDate = new Date(lastRevision.date);
-    const kmSinceRevision = Number.isFinite(lastRevision.km) ? Math.max(0,currentKm-lastRevision.km) : 0;
-    if (oil!.due <= dayInParis(today) || kmSinceRevision >= maintenanceIntervalKm) {
+    const kmSinceRevision = Number.isFinite(lastRevision.km) && lastRevision.km>0 ? Math.max(0,currentKm-lastRevision.km) : 0;
+    if (oil!.due <= dayInParis(today) || reached) {
       oilStatus = 'Vidange à prévoir';
       const index = upcomingDeadlines.findIndex(d=>d.id==='oilChange_'+oil!.due);
       if(index>=0) upcomingDeadlines.splice(index,1);
@@ -91,7 +89,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
       alerts.push("REVISION_DUE");
       pendingTasks.push({
         id: 'rev_due_'+oil!.due, 
-        label: 'Vidange '+make+' · '+oil!.due,
+        label: reached && oil!.due>dayInParis(today) ? 'Vidange '+make+' — kilométrage atteint' : 'Vidange '+make+' · '+oil!.due,
         severity: 'high',
         basis: `Dernière faite le ${revDate.toLocaleDateString()} (${kmSinceRevision.toLocaleString()} km parcourus)`
       });
@@ -138,7 +136,10 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const timingBeltIntervalKm = car.specs?.timingBeltIntervalKm || BASE_RULES.TIMING_BELT_KM;
   const timingBeltIntervalYears = car.specs?.timingBeltIntervalYears || BASE_RULES.TIMING_BELT_YEARS;
 
-  if (lastTimingBelt) {
+  const scheduledBelt=plan.find(e=>e.kind==='belt');
+  if (scheduledBelt && scheduledBelt.invoice.nextKm?.belt) {
+    if(reachedKm(scheduledBelt,currentKm)||scheduledBelt.due<=dayInParis(today))healthScore-=25;
+  } else if (lastTimingBelt) {
     const kmSinceBelt = currentKm - lastTimingBelt.km;
     const yearsSinceBelt = (today.getTime() - new Date(lastTimingBelt.date).getTime()) / (1000 * 60 * 60 * 24 * 365);
     

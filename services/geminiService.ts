@@ -199,5 +199,10 @@ async function analysis(payload:Record<string,string>){
   return res.json();
 }
 export const analyzeInvoiceImage=(data:string,mime:string)=>analysis({action:'invoice',data,mime:mime.includes('pdf')?'application/pdf':'image/jpeg'});
+export async function scanMileage(file:File){
+  const url=await processFile(file,'registration');
+  if(!url.startsWith('data:image/jpeg;base64,')) throw Error('JPEG');
+  return (await analysis({action:'odometer',data:url.split(',')[1],mime:'image/jpeg'})).km;
+}
 export const analyzeInsurance=(url:string)=>analysis({action:'insurance',data:url.split(',')[1]||'',mime:url.startsWith('data:application/pdf')?'application/pdf':'image/jpeg'});
 export const getPersonalizedMaintenance=(car:Car,_km:number):Promise<ManufacturerSpecs>=>analysis({action:'maintenance',name:car.name});

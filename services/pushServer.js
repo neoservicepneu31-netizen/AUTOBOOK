@@ -7,12 +7,13 @@ import { generateVAPIDKeys, sendNotification } from 'web-push';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const scope = process.env.VERCEL_ENV === 'production' ? 'live' : 'preview';
 const prefix = 'autobook/' + scope + '/';
-import { checkLabels, validDay, names } from './prevention.js';
+import { pushChecks as checkLabels, validDay, names } from './prevention.js';
 const labels = {brakes:'niveau du liquide de frein',tires:'pression des pneus', oil:'niveau d’huile', fluids:'liquide de refroidissement'};
 const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone:'Europe/Paris' });
 export function nextDate(day, kind) {
   const d = new Date(day+'T12:00:00Z');
-  if (kind === 'tires') d.setUTCDate(d.getUTCDate()+15);
+  if (kind === 'odometer') d.setUTCDate(d.getUTCDate()+30);
+  else if (kind === 'tires') d.setUTCDate(d.getUTCDate()+15);
   else {
     const n = d.getUTCDate();
     d.setUTCMonth(d.getUTCMonth()+2,0);
@@ -83,7 +84,8 @@ export async function deliver(path, day, send, storage=store) {
   const messages=pending.map(k=>labels[k]);
   for (const e of events) {
     const task=checkLabels[e.kind] || (e.kind==='tires'?'Pression des pneus':e.kind==='inspection'?'Vérifier le contrôle technique':names[e.kind]);
-    if (Object.hasOwn(checkLabels,e.kind)) messages.push(task);
+    if (e.kmReached) messages.unshift(task+' · kilométrage atteint');
+    else if (Object.hasOwn(checkLabels,e.kind)) messages.push(task);
     else messages.push(task+' · '+(e.due>day?'prévu le ':'échéance du ')+e.due.split('-').reverse().join('/'));
   }
   const payload=JSON.stringify({body:[...new Set(messages)].join(' · ').slice(0,190),tag:'maintenance-'+day});
@@ -106,7 +108,7 @@ export async function deliver(path, day, send, storage=store) {
   if (count === retained.length) for (const e of events) {
     if (Object.hasOwn(checkLabels,e.kind)) e.next=nextDate(day,e.kind.slice(6));
     else if (e.kind==='tires') e.next=nextDate(day,'tires');
-    else e.next=e.due>day?e.due:null;
+    else e.next=!e.kmReached && e.due>day?e.due:null;
   }
   state.devices=retained;
   state.lease=0;
@@ -171,7 +173,7 @@ export default async function handler(req,res) {
         const perCar=req.body.plan.every(item=>Array.isArray(item?.checks));
         for (const item of req.body.plan.slice(0,100)) {
           if (!Array.isArray(item.events) || typeof item.car!=='string') return reply(400);
-          if (perCar) for (const {kind,due} of item.checks.slice(0,4)) {
+          if (perCar) for (const {kind,due} of item.checks.slice(0,5)) {
             if (!Object.hasOwn(checkLabels,kind) || !validDay(due)) return reply(400);
             const id=digest(uid+':'+item.car+':'+kind+':'+due);
             const old=state.events?.find(e=>e.id===id);
@@ -183,7 +185,10 @@ export default async function handler(req,res) {
             if (!Object.hasOwn(names,kind)||!validDay(due)||!validDay(alert)||alert>due) return reply(400);
             const id=digest(uid+':'+item.car+':'+kind+':'+due);
             const old=state.events?.find(e=>e.id===id);
-            events.push(old || {id,kind,due,next:alert});
+            // Keep the calendar due date as a stable key even after an early mileage alert.
+            if(['oilChange','belt','brakes','coolant'].includes(kind) && event.kmReached===true && due>day && !old?.kmReached)
+              events.push({id,kind,due,next:day,kmReached:true});
+            else events.push(old || {id,kind,due,next:alert});
           }
         }
         state.events=events;
