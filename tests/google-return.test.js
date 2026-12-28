@@ -19,7 +19,7 @@ for(const [scenario,pro,existing,allowed,expected] of [
 ]){
   test('Retour Google • '+scenario,async()=>{
     const storage=new Map(),events=[];
-    let listener,profile,issue;
+    let listener,profile,issue,retryable;
     const user={uid:'fiction',email:'fiction@example.invalid',emailVerified:true,getIdTokenResult:async()=>({signInProvider:'google.com'})};
     const auth={currentUser:null};
     const mock={auth,isRealFirebase:true,sameSiteGoogle:true,
@@ -47,13 +47,23 @@ for(const [scenario,pro,existing,allowed,expected] of [
     app.syncUser=async data=>{assert.equal(data.role,'user');events.push('created')};
     app.manager=async action=>{assert.equal(action,'session');events.push('manager');return {authorized:allowed}};
     auth.currentUser=expected==='cancelled'?null:user;
-    app.onAuthStateChanged((u,error)=>{profile=u;issue=error;events.push('screen')});
+    app.onAuthStateChanged((u,error,retry)=>{retryable=retry;profile=u;issue=error;events.push('screen')});
     await listener(auth.currentUser);
     assert.deepEqual(events,[pro?'session':'local','redirect','return',...(!pro&&expected!=='cancelled'?['read']:[]),...(pro?['manager']:expected==='user'&&!existing?['created']:[]),'screen']);
     if(expected!=='user'&&expected!=='admin'){
       if(expected==='quota')assert.match(issue,/limite de lecture/);
       if(expected==='blocked')assert.match(issue,/refusé/);
-      if(expected==='offline')assert.match(issue,/temporairement/);
+      if(expected==='offline'){
+        assert.match(issue,/temporairement/);
+        assert.equal(retryable,true);
+        assert.equal(profile,null);
+        assert.equal(auth.currentUser,user);
+        mock.readRemote=async()=>({exists:()=>true,data:()=>({role:'admin'})});
+        load().onAuthStateChanged(u=>{profile=u});
+        await listener(user);
+        assert.equal(profile.role,'user');
+        return;
+      }
       assert.equal(auth.currentUser,null);assert.equal(profile,null);assert.ok(issue);
     }else assert.equal(profile.role,expected);
   });

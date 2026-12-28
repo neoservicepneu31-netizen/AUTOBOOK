@@ -65,3 +65,28 @@ test('Confirmation la plus récente, puis nouveau montage et fin de mois',t=>{
  assert.equal(calc([row('2026-12-01',10000,['tires'])]).find(c=>c.kind==='check_tires').due,'2026-12-26');
  assert.equal(calc([row('2026-12-12',10100,['tires'])]).find(c=>c.kind==='check_tires').due,'2027-01-12');
 });
+fixed('Vidange : premier seuil atteint, mêmes règles pour le serveur et le tableau de bord',()=>{
+ const bill=row('2026-11-01',30000,['oilChange']);
+ const vehicle={...car,specs:{maintenanceIntervalKm:10000}};
+ for(const [km,expected] of [[39999,false],[40000,true],[40500,true]]){
+   const c={...vehicle,readings:[{day:'2026-12-15',km},{day:'2027-01-01',km:90000}]};
+   const event=pushPlan([c],[bill],[])[0].events[0];
+   assert.equal(Boolean(event.kmReached),expected);
+   assert.equal(status(c,[bill]).alerts.includes('REVISION_DUE'),expected);
+   assert.equal(event.due,'2027-11-01');
+   assert.equal(event.alert,expected?'2026-12-15':'2027-10-17');
+ }
+ const slow=row('2025-12-15',33990,['oilChange']);
+ assert.ok(status(vehicle,[slow]).alerts.includes('REVISION_DUE'));
+ assert.equal(pushPlan([vehicle],[slow],[])[0].events[0].due,'2026-12-15');
+ assert.equal(status(vehicle,[{...bill,km:0}]).alerts.includes('REVISION_DUE'),false);
+});
+fixed('Distribution et liquides : kilométrage atteint avant la date',()=>{
+ for (const kind of ['belt','brakes','coolant']){
+  const bill={...row('2026-10-10',20000,[kind]),nextDates:{[kind]:'2027-10-10'},nextKm:{[kind]:34000}};
+  const events=pushPlan([car],[bill],[])[0].events;
+  assert.equal(events[0].kmReached,true);
+  assert.equal(status(car,[bill]).pendingTasks.filter(t=>t.id===kind+'_2027-10-10').length,1);
+  assert.equal(pushPlan([{...car,initialKm:33999}],[bill],[])[0].events[0].kmReached,undefined);
+ }
+});
