@@ -41,6 +41,7 @@ export interface User {
 }
 
 export interface TechnicalSpecs {
+  maintenanceIntervalKm?: number;
   tireDimensions?: string;
   tireBrand?: string;
   tireModel?: string;
@@ -84,6 +85,7 @@ export interface Car {
   firstRegistrationDate: string;
   fuelType: 'diesel' | 'essence' | 'hybride' | 'electrique';
   initialKm: number;
+  readings?: { day:string; km:number; source:'manual'|'photo' }[];
   grayCardUrl: string | null;
   photos: {
     front: string | null;
@@ -123,6 +125,7 @@ export interface Invoice {
   work?: string;
   operations?: string[];
   inspectionResult?: string;
+  nextKm?: Record<string,number>;
   nextDates?: Record<string,string>;
 }
 

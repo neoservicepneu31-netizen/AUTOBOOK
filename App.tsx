@@ -1,3 +1,4 @@
+import {tr,currentLocale} from './components/clientLocales';
 import {TransferScreen,type Offer} from './components/TransferScreen';
 import {releaseDocuments} from './services/geminiService';
 import { pushPlan } from './services/prevention.js';
@@ -22,6 +23,7 @@ import { checkVehicleHealthAndNotify } from './services/notificationService';
 import { Cloud, Loader2, RefreshCw, ShieldAlert } from 'lucide-react';
 
 const App: React.FC = () => {
+  const [connectionPaused,setConnectionPaused]=useState(false);
   const [loadError,setLoadError]=useState(false);
   const [screen, setScreen] = useState<Screen>(Screen.AUTH);
   const [user, setUser] = useState<User | null>(null);
@@ -136,8 +138,9 @@ const App: React.FC = () => {
 
   useEffect(() => {
     let stopMessages: (()=>void) | null = null;
-    const unsubscribe = cloud.onAuthStateChanged(async (authenticatedUser, issue) => {
-      if(issue)showNotification("error","Connexion",issue);
+    const unsubscribe = cloud.onAuthStateChanged(async (authenticatedUser, issue, retryable) => {
+      setConnectionPaused(!!retryable);
+      if(issue && !retryable)showNotification("error",tr("Connexion"),tr(issue));
       ++loadVersion.current;setIsSyncing(false);setLoadError(false);stopMessages?.();releaseDocuments();
       setNoticesFor(null);setNotifications([]);setActiveCarId(null);setScreen(Screen.AUTH);setAllInvoices([]);setAllCars([]);
       if (authenticatedUser) {
@@ -277,7 +280,7 @@ const App: React.FC = () => {
       setActiveCarId(null);setAllCars([]);setAllInvoices([]);setScreen(Screen.GARAGE);
       setDeleteConfirmation({isOpen:false,carId:null});
       void loadAllData(user);
-    });
+    },()=>setConnectionPaused(true));
     const timer=setInterval(()=>setClock(Date.now()),15000);
     return ()=>{clearInterval(timer);stopBuyer();stopSeller();stopGarage();};
   },[user?.id,user?.role,loadAllData]);
@@ -317,46 +320,58 @@ const App: React.FC = () => {
     } catch { /* No persistent document or credentials are stored. */ }
   },[user?.id,screen,allCars,isDatabaseReady,isSyncing,loadError]);
   const [verification,setVerification]=useState('');
+  useEffect(()=>{
+    if(!connectionPaused)return;
+    const retry=()=>window.location.reload();
+    window.addEventListener('online',retry,{once:true});
+    return ()=>window.removeEventListener('online',retry);
+  },[connectionPaused]);
+  if(connectionPaused)return <main className="p-8 max-w-md mx-auto text-white">
+    <h1 className="text-xl font-bold">{tr("Connexion interrompue")}</h1>
+    <p role="status" className="py-5">{tr("Profil indisponible. Réessayez dès que le réseau revient. Votre mot de passe reste inchangé.")}</p>
+    <button className="rounded-xl bg-red-600 p-3" onClick={()=>window.location.reload()}>{tr("Réessayer")}</button>
+    <button className="p-3" onClick={handleLogout}>{tr("Déconnexion")}</button>
+  </main>;
   if(user && loadError) return <main className="p-8 max-w-md mx-auto text-white">
-    <h1 className="text-xl font-bold">Garage indisponible</h1>
-    <p className="py-5">Les documents n’ont pas pu être chargés. Vérifiez votre connexion.</p>
-    <button className="rounded-xl bg-red-600 p-3" onClick={()=>window.location.reload()}>Réessayer</button>
-    <button className="p-3" onClick={handleLogout}>Déconnexion</button>
+    <h1 className="text-xl font-bold">{tr("Garage indisponible")}</h1>
+    <p className="py-5">{tr("Les documents n’ont pas pu être chargés. Vérifiez votre connexion.")}</p>
+    <button className="rounded-xl bg-red-600 p-3" onClick={()=>window.location.reload()}>{tr("Réessayer")}</button>
+    <button className="p-3" onClick={handleLogout}>{tr("Déconnexion")}</button>
   </main>;
   if(user && cloud.getAuth()?.currentUser && !cloud.getAuth().currentUser.emailVerified) return (
     <main className="mx-auto max-w-md min-h-screen p-8 text-white bg-nsp-bg space-y-6">
-      <h1 className="font-bold text-2xl">Confirmez votre adresse e-mail</h1>
-      <p>Pour protéger vos documents, ouvrez le lien reçu dans votre messagerie puis revenez ici.</p>
+      <h1 className="font-bold text-2xl">{tr("Confirmez votre adresse e-mail")}</h1>
+      <p>{tr("Pour protéger vos documents, ouvrez le lien reçu dans votre messagerie puis revenez ici.")}</p>
       <button className="w-full rounded-xl p-4 bg-red-600" onClick={async()=>{
         try{await cloud.verifyEmail();setVerification('Lien demandé. Vérifiez aussi vos indésirables.');}
         catch{setVerification('Envoi non confirmé. Patientez avant de réessayer.');}
-      }}>Envoyer le lien de vérification</button>
-      <p role="status">{verification}</p>
+      }}>{tr("Envoyer le lien de vérification")}</button>
+      <p role="status">{tr(verification)}</p>
       <button className="w-full rounded-xl p-4 bg-white/10" onClick={async()=>{
         try{const a=cloud.getAuth().currentUser;await a.reload();await a.getIdToken(true);
         if(a.emailVerified)window.location.reload();else setVerification('Adresse non confirmée pour le moment.');}
         catch{setVerification('Reconnectez-vous pour vérifier votre adresse.');}
-      }}>J’ai confirmé mon adresse</button>
-      <button className="p-3" onClick={handleLogout}>Déconnexion</button>
+      }}>{tr("J’ai confirmé mon adresse")}</button>
+      <button className="p-3" onClick={handleLogout}>{tr("Déconnexion")}</button>
     </main>
   );
   return (
     <div className="max-w-md mx-auto bg-nsp-bg shadow-2xl min-h-[100dvh] flex flex-col overflow-x-hidden relative">
       {isSyncing && user?.role !== 'admin' && (
         <div className="fixed top-2 left-1/2 -translate-x-1/2 z-[3000] bg-nsp-primary text-white px-3 py-1.5 rounded-full text-[8px] font-black uppercase flex items-center gap-2 shadow-2xl border border-white/10 pointer-events-none animate-fade-in">
-           <RefreshCw size={10} className="animate-spin" /> Synchronisation…
+           <RefreshCw size={10} className="animate-spin" /> {tr("Synchronisation…")}
         </div>
       )}
       {!isDatabaseReady ? (
         <div className="flex-1 flex flex-col items-center justify-center space-y-4 p-10 bg-nsp-bg">
            <Loader2 className="animate-spin text-nsp-primary" size={40} />
-           <p className="text-white font-black text-[10px] uppercase tracking-widest">Restauration du Garage...</p>
+           <p className="text-white font-black text-[10px] uppercase tracking-widest">{tr("Restauration du Garage...")}</p>
         </div>
       ) : (
         <div className="flex-1 flex flex-col w-full h-full min-h-full">
          {screen === Screen.AUTH && <AuthScreen onLogin={handleLogin} onNotify={showNotification} />}
          {(screen===Screen.SELL_CAR||screen===Screen.BUY_CAR) && (offerError?
-           <div className="p-6 text-white"><p>Impossible de vérifier les invitations. Aucune action n’a été lancée depuis cet écran.</p><button className="p-4 underline" onClick={()=>setScreen(Screen.GARAGE)}>Retour au garage</button></div>:
+           <div className="p-6 text-white"><p>{tr("Impossible de vérifier les invitations. Aucune action n’a été lancée depuis cet écran.")}</p><button className="p-4 underline" onClick={()=>setScreen(Screen.GARAGE)}>{tr("Retour au garage")}</button></div>:
            <TransferScreen car={screen===Screen.SELL_CAR?allCars.find(c=>c.id===activeCarId):undefined}
              count={allInvoices.filter(i=>i.carId===activeCarId).length}
              offers={screen===Screen.SELL_CAR?sent:received} ready={incoming!==null&&outgoing!==null}

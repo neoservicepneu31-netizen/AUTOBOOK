@@ -53,20 +53,14 @@ service cloud.firestore {
     // Helper Functions
     // ===============================================================
     
-    function isAuthenticated() {
-      return request.auth != null;
+    function signed() { return request.auth != null; }
+    function owner(uid) { return signed() && uid == request.auth.uid; }
+    function active() {
+      return signed() && request.auth.token.email_verified == true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('deleting',false) == false;
     }
-
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
-    }
-
-    function isAdmin() {
-      return isAuthenticated() &&
-        (((request.auth.token.email == "neoservicepneu31@gmail.com" ||
-           request.auth.token.email == "fernand1802@gmail.com") && request.auth.token.email_verified == true) ||
-         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'));
+    function ownsCar(id) {
+      return active() && get(/databases/$(database)/documents/cars/$(id)).data.ownerId == request.auth.uid;
     }
 
     function isValidEmail(email) {
@@ -123,43 +117,53 @@ service cloud.firestore {
     // Rules
     // ===============================================================
 
-    match /users/{userId} {
-      allow read: if isOwner(userId) || isAdmin();
-      allow create: if isAuthenticated() && isValidUser(request.resource.data) && 
-                      ((isOwner(userId) && request.resource.data.role == 'user') || isAdmin());
-      allow update: if isAuthenticated() && isValidUser(request.resource.data) && 
-                      ((isOwner(userId) && request.resource.data.role == resource.data.role) || isAdmin());
-      allow delete: if isAdmin();
+    match /users/{uid} {
+      allow get: if owner(uid);
+      allow create: if owner(uid) && isValidUser(request.resource.data)
+        && request.resource.data.id == uid && request.resource.data.role == 'user'
+        && request.resource.data.email == request.auth.token.email
+        && hasOnlyAllowedFields(['id','name','email','role','createdAt','lastSync','platform','isValidated'])
+        && request.resource.data.get('isValidated',false) == false;
+      allow update: if owner(uid) && active()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['passwordResetRequested'])
+        && request.resource.data.passwordResetRequested == true;
     }
-
-    match /cars/{carId} {
-      allow read: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && isValidCar(request.resource.data) && 
-                      (request.resource.data.ownerId == request.auth.uid || isAdmin());
-      allow update: if isAuthenticated() && isValidCar(request.resource.data) && 
-                      (resource.data.ownerId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && (resource.data.ownerId == request.auth.uid || isAdmin());
+    function unlocked(id) {
+      return !exists(/databases/$(database)/documents/transfers/$(id)) ||
+        get(/databases/$(database)/documents/transfers/$(id)).data.expiresAt <= request.time;
     }
-
-    match /invoices/{invoiceId} {
-      allow read: if isAuthenticated() && (get(/databases/$(database)/documents/cars/$(resource.data.carId)).data.ownerId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && isValidInvoice(request.resource.data) && 
-                      (get(/databases/$(database)/documents/cars/$(request.resource.data.carId)).data.ownerId == request.auth.uid || isAdmin());
-      allow update: if isAuthenticated() && isValidInvoice(request.resource.data) && 
-                      (get(/databases/$(database)/documents/cars/$(resource.data.carId)).data.ownerId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && (get(/databases/$(database)/documents/cars/$(resource.data.carId)).data.ownerId == request.auth.uid || isAdmin());
+    match /transfers/{carId} {
+      allow read: if active() && (owner(resource.data.buyer) || owner(resource.data.seller));
     }
-
-    match /notifications/{notificationId} {
-      allow read: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isAuthenticated() && isValidNotification(request.resource.data) && 
-                      (request.resource.data.userId == request.auth.uid || isAdmin());
-      allow update: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+    // A deleted vehicle ID must never expose leftover invoices to a new owner.
+    match /retiredCars/{id} {
+      allow create: if ownsCar(id) && !existsAfter(/databases/$(database)/documents/cars/$(id))
+        && hasOnlyAllowedFields(['retired']) && request.resource.data.retired == true;
     }
-    
-    match /{path=**} {
-      allow read, write: if false;
+    match /cars/{id} {
+      allow read: if active() && owner(resource.data.ownerId);
+      allow delete: if active() && owner(resource.data.ownerId) && unlocked(id)
+        && existsAfter(/databases/$(database)/documents/retiredCars/$(id));
+      allow create: if active() && unlocked(id) && !exists(/databases/$(database)/documents/retiredCars/$(id))
+        && isValidCar(request.resource.data)
+        && request.resource.data.id == id && owner(request.resource.data.ownerId);
+      allow update: if active() && unlocked(id) && owner(resource.data.ownerId) && isValidCar(request.resource.data)
+        && request.resource.data.id == id && owner(request.resource.data.ownerId);
     }
+    match /invoices/{id} {
+      allow read: if ownsCar(resource.data.carId);
+      allow delete: if ownsCar(resource.data.carId) && unlocked(resource.data.carId);
+      allow create: if unlocked(request.resource.data.carId) && isValidInvoice(request.resource.data) && request.resource.data.id == id && ownsCar(request.resource.data.carId);
+      allow update: if unlocked(resource.data.carId) && isValidInvoice(request.resource.data) && request.resource.data.id == id &&
+        request.resource.data.carId == resource.data.carId && ownsCar(resource.data.carId);
+    }
+    match /notifications/{id} {
+      allow read, delete: if active() && owner(resource.data.userId);
+      allow create: if active() && owner(request.resource.data.userId) && request.resource.data.id == id
+        && isValidNotification(request.resource.data);
+      allow update: if active() && owner(resource.data.userId) && owner(request.resource.data.userId)
+        && request.resource.data.id == id && isValidNotification(request.resource.data);
+    }
+    match /{path=**} { allow read, write: if false; }
   }
 }
