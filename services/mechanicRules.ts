@@ -33,7 +33,6 @@ interface MaintenanceStatus {
   maintenanceCount: number;
   oilStatus: string;
   healthScore: number; // Nouveau: Coefficient de santé (0-100)
-  estimatedValue: number; // Nouveau: Estimation de la cote
 }
 
 export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifications: AppNotification[] = []): MaintenanceStatus => {
@@ -165,25 +164,6 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   // Plafonnement du score
   healthScore = Math.max(0, Math.min(100, Math.round(healthScore)));
 
-  // --- 2. ESTIMATION DE LA COTE ARGUS (SIMULÉE) ---
-  // Algorithme simplifié : Base 25000€ - 15% par an - 0.10€ par km
-  let estimatedValue = 25000;
-  if (['BMW', 'AUDI', 'MERCEDES', 'PORSCHE'].includes(make)) estimatedValue = 45000;
-  if (['RENAULT', 'PEUGEOT', 'CITROEN', 'DACIA'].includes(make)) estimatedValue = 18000;
-
-  // Dépréciation annuelle
-  const depreciationFactor = Math.pow(0.85, carAgeYears);
-  estimatedValue = estimatedValue * depreciationFactor;
-
-  // Dépréciation kilométrique
-  estimatedValue -= currentKm * 0.05;
-
-  // Bonus Santé IA
-  const healthBonus = (healthScore - 50) * 100; // Un score de 100 donne +5000€, un score de 0 donne -5000€
-  estimatedValue += healthBonus;
-
-  estimatedValue = Math.max(500, Math.round(estimatedValue / 100) * 100);
-
   // --- 3. AGRÉGATION DES PIÈCES IA ---
   const allDetectedParts: {name: string, date: string, km: number, ref?: string}[] = [];
   maintenance.forEach(inv => {
@@ -252,7 +232,6 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
     allDetectedParts,
     currentKm, maintenanceCount: maintenance.length, oilStatus,
     healthScore,
-    estimatedValue
   };
 };
 
