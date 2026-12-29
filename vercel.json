@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/preview-reminder.js": {
+      "experimentalTriggers": [{"type":"queue/v2beta","topic":"autobook-preview-test","retryAfterSeconds":30}]
+    }
+  },
   "crons": [
     {
       "path": "/api/push",
