@@ -1,6 +1,7 @@
 import {initialLocale, type Locale} from './entryLocales';
 
 export const catalogue: Record<string, readonly [string,string]> = {
+"Tester dans 2 minutes": ["Test in 2 minutes", "Probar en 2 minutos"], "Un seul envoi sur cet appareil. Les échéances du véhicule restent inchangées.": ["One test on this device. Vehicle due dates stay unchanged.", "Una prueba en este dispositivo. Las fechas del vehículo no cambian."], "Test programmé. Fermez AutoBook sans vous déconnecter. Envoi prévu dans deux minutes.": ["Test scheduled. Close AutoBook without signing out. Sending in two minutes.", "Prueba programada. Cierra AutoBook sin cerrar sesión. Envío en dos minutos."], "Attendez trois minutes entre deux essais différés.": ["Wait three minutes between delayed tests.", "Espera tres minutos entre pruebas diferidas."], "Programmation non confirmée. Vérifiez le test immédiat avant de réessayer.": ["Scheduling unconfirmed. Check the immediate test before retrying.", "Programación sin confirmar. Comprueba la prueba inmediata antes de reintentar."],
   "Test des rappels sur cet appareil": [
     "Test reminders on this device",
     "Probar avisos en este dispositivo"

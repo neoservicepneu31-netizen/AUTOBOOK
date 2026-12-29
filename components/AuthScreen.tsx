@@ -112,7 +112,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLogin, onNotify }) => 
               {{fr:'Français',en:'English',es:'Español'}[code]}
             </button>)}
         </div>
-        <div className="ea-brand"><img src="/icons/autobook-192.png" width="56" height="56" alt=""/><div><h1>Auto<span>Book</span></h1><p>{isAdminMode?t.console:t.tag}</p></div></div>
+        <div className="ea-brand"><ShieldCheck size={52} color="#ef4444" aria-hidden="true"/><div><h1>Auto<span>Book</span></h1><p>{isAdminMode?t.console:t.tag}</p></div></div>
         <svg className="ea-car" viewBox="0 0 420 105" aria-hidden="true">
           <defs>
             <linearGradient id="abmetal" x2="0" y2="1"><stop stopColor="#eb6671"/><stop offset=".18" stopColor="#5a1b28"/><stop offset=".46" stopColor="#200f1a"/><stop offset=".54" stopColor="#8e2836"/><stop offset="1" stopColor="#130f16"/></linearGradient>

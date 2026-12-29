@@ -164,6 +164,23 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
     return ()=>navigator.serviceWorker.removeEventListener('message',listener);
   },[pushSupported,onNotify]);
 
+  const [delayedInfo,setDelayedInfo]=useState('');
+  const delayedTest=async()=>{
+    if(pushBusy)return;
+    setPushBusy(true);
+    setDelayedInfo('');
+    try {
+      const sub=await (await getWorker()).pushManager.getSubscription();
+      if(!sub || Notification.permission!=='granted') {setPushState('off');return;}
+      const result=await cloud.pushRequest('delayed',sub);
+      if(!result.queued)throw Error('queue');
+      setDelayedInfo(tr("Test programmé. Fermez AutoBook sans vous déconnecter. Envoi prévu dans deux minutes."));
+    }catch(error){
+      setDelayedInfo(error instanceof Error && error.message==='429'?
+        tr("Attendez trois minutes entre deux essais différés."):
+        tr("Programmation non confirmée. Vérifiez le test immédiat avant de réessayer."));
+    }finally{setPushBusy(false);}
+  };
   const managePush = async (remove=false) => {
     if (pushBusy) return;
     setPushBusy(true);
@@ -181,6 +198,7 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
           await sub.unsubscribe().catch(()=>false);
         }
         setPushState('off');
+        setDelayedInfo('');
         onNotify('success',tr("Rappels désactivés"),tr("Cet appareil est retiré des envois du serveur."));
         return;
       }
@@ -404,6 +422,10 @@ export const GarageScreen: React.FC<GarageScreenProps> = ({ syncWarning, pending
             <button disabled={pushBusy || pushState==='loading'} onClick={()=>managePush()} className="bg-nsp-primary rounded-xl px-3 py-3 text-xs font-bold disabled:opacity-50">
               {pushBusy?tr("En cours…"):pushState==='on'?tr("Tester l’envoi du serveur"):tr("Activer les rappels sur cet appareil")}
             </button>
+            {pushState==='on' && typeof __AUTOBOOK_WEB__!=='undefined' && __AUTOBOOK_WEB__.projectId==='autobook-test-nsp' && <div className="space-y-2">
+              <button type="button" disabled={pushBusy} onClick={delayedTest} className="rounded-xl border border-red-400 px-3 py-3 text-sm font-bold disabled:opacity-50">{tr("Tester dans 2 minutes")}</button>
+              <p role="status" className="text-sm">{delayedInfo || tr("Un seul envoi sur cet appareil. Les échéances du véhicule restent inchangées.")}</p>
+            </div>}
             {(pushState==='on'||pushState==='offline') && <button disabled={pushBusy} onClick={()=>managePush(true)} className="ml-2 underline text-sm">{tr("Désactiver")}</button>}
           </div>}
           <div className="flex flex-wrap gap-2">
