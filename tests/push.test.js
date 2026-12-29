@@ -70,3 +70,31 @@ test('Push après validation de pression, aucun envoi avant J+15, aucun doublon'
  assert.equal((await store.read()).data.events[0].next,'2027-01-16');
  assert.equal((await store.read()).data.events[1].next,'2027-01-17');
 });
+
+test('Rappels du 2 et du 18 janvier : heures simulées, rattrapage et absence de doublons', async()=>{
+ const store=memory(),row=await store.read(),messages=[];
+ row.data.next={};
+ row.data.events=['check_tires','check_fluids','check_oil','check_brakes'].map((kind,i)=>{
+   const due=i?'2027-01-18':'2027-01-02';
+   return {id:kind,kind,due,next:due};
+ });
+ await store.write('demo',row.data,row.etag);
+ const run=day=>deliver('demo',day,async(_,payload)=>messages.push(JSON.parse(payload).body),store);
+ await run('2027-01-01');assert.equal(messages.length,0);
+ await run('2027-01-02');await run('2027-01-02');
+ assert.equal(messages.length,1);assert.match(messages[0],/pression des pneus/);
+ await run('2027-01-16');assert.equal(messages.length,1);
+ await run('2027-01-18');await run('2027-01-18');
+ assert.equal(messages.length,2);
+ for(const label of ['huile','liquide de frein','Refroidissement'])assert.ok(messages[1].includes(label));
+});
+test('Une longue série de rappels signale les autres échéances sans couper une phrase',async()=>{
+ const store=memory(),row=await store.read(),messages=[];
+ const day='2027-01-02';
+ row.data.next={};
+ row.data.events=['oilChange','belt','coolant','inspection','brakes','tires','other'].map(kind=>({kind,id:kind,next:day,due:day}));
+ await store.write('demo',row.data,row.etag);
+ await deliver('demo',day,async(_,payload)=>messages.push(JSON.parse(payload).body),store);
+ assert.equal(messages.length,1);assert.ok(messages[0].length<=190);
+ assert.match(messages[0],/Autres rappels.*\(6\)/);
+});

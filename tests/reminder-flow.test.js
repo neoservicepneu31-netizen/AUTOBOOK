@@ -60,4 +60,11 @@ test('Facture → serveur → contrôle confirmé → rappel à 15 jours sans do
   await day('2027-12-18');
   assert.equal(sent.filter(m=>m.body.includes('Vidange moteur')).length,1);
   assert.ok(sent.some(m=>m.body.includes('kilométrage atteint')));
+
+  bills.push({id:'fluid',carId:car.id,date:'2027-01-10',type:'maintenance',title:'Liquide',operations:['coolant'],km:18000,nextKm:{coolant:32000}});
+  await request('sync');
+  await day('2027-12-19');
+  await request('sync');
+  await day('2027-12-20');
+  assert.equal(sent.filter(m=>m.body.includes('Liquide de refroidissement · kilométrage atteint')).length,1);
 });

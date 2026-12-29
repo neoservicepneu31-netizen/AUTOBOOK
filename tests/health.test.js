@@ -112,3 +112,15 @@ test('Market comparison requires three distinct cited HTTPS sources and complete
  for(const last of [links[0],'javascript:bad','http://example.org'])assert.equal(result([...links.slice(0,2),last]).available,false);
  assert.equal(marketResult(null).available,false);
 });
+fixed('Kilométrage seul : avant, au seuil et après renouvellement',()=>{
+ for(const kind of ['belt','brakes','coolant']){
+  const bill={...row('2026-10-10',20000,[kind]),nextKm:{[kind]:34000}};
+  const before={...car,initialKm:33999};
+  assert.equal(pushPlan([before],[bill],[])[0].events.length,0);
+  assert.equal(status(before,[bill]).pendingTasks.some(t=>t.id.startsWith(kind+'_')),false);
+  assert.deepEqual(pushPlan([car],[bill],[])[0].events,[{kind,kmReached:true,kmOnly:true,anchor:bill.date}]);
+  assert.equal(status(car,[bill]).pendingTasks.filter(t=>t.id.startsWith(kind+'_')).length,1);
+  const newer=row('2026-12-10',34000,[kind]);
+  assert.equal(pushPlan([car],[bill,newer],[])[0].events.length,0);
+ }
+});
