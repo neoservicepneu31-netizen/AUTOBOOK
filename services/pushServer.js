@@ -116,6 +116,49 @@ export async function deliver(path, day, send, storage=store) {
   return count;
 }
 
+// Queue payloads never contain a push subscription or user contact details.
+export async function schedulePreviewTest(uid, device, storage, enqueue, now=Date.now()) {
+  const account=digest(uid);
+  const path=prefix+'devices/'+account+'.json';
+  const row=await storage.read(path);
+  const target=row?.data.devices.find(d=>d.sub.endpoint===device?.endpoint);
+  if (!target || !subscription(target.sub) || !device ||
+      target.sub.keys.auth!==device.keys.auth || target.sub.keys.p256dh!==device.keys.p256dh) return 409;
+  if (row.data.lease>now || row.data.lastDelayed>now-180000) return 429;
+  const id=digest(account+':'+now+':'+device.endpoint);
+  target.previewTest={id,due:now+120000};
+  row.data.lastDelayed=now;
+  await storage.write(path,row.data,row.etag);
+  await enqueue('autobook-preview-test',{account,id},{delaySeconds:120,retentionSeconds:600,idempotencyKey:id});
+  return 202;
+}
+
+async function sendPreview(sub,payload) {
+  const keys=await signingKeys();
+  await sendNotification(sub,payload,{TTL:300,timeout:6000,
+    vapidDetails:{subject:'https://autobook-pro.vercel.app',...keys}});
+}
+
+export async function deliverPreviewTest(message,storage=store,send=sendPreview,now=Date.now()) {
+  const {account,id}=message||{};
+  if (![account,id].every(x=>typeof x==='string' && /^[a-f0-9]{64}$/.test(x))) return;
+  const path=prefix+'devices/'+account+'.json';
+  const row=await storage.read(path);
+  const device=row?.data.devices.find(d=>d.previewTest?.id===id);
+  if (!device || !subscription(device.sub) || now>device.previewTest.due+480000) return;
+  if (now<device.previewTest.due || row.data.lease>now || device.previewTest.busyUntil>now) throw Error('retry');
+  device.previewTest.busyUntil=now+30000;
+  const etag=await storage.write(path,row.data,row.etag);
+  try {
+    await send(device.sub,JSON.stringify({body:'AutoBook Premium · Test différé reçu. Aucun entretien à effectuer.',tag:'preview-'+id}));
+  } catch(e) {
+    if (![404,410].includes(e.statusCode)) throw e;
+    row.data.devices=row.data.devices.filter(d=>d!==device);
+  }
+  delete device.previewTest;
+  await storage.write(path,row.data,etag);
+}
+
 async function uidFromToken(header) {
   try {
     const {user,claims}=await identity(header);
@@ -163,6 +206,13 @@ export default async function handler(req,res) {
     const state=row?.data || {devices:[],next:Object.fromEntries(Object.keys(labels).map(k=>[k,nextDate(day,k)]))};
     const device=subscription(sub);
     const known=device && state.devices.find(d=>d.sub.endpoint===device.endpoint);
+    if (action==='delayed') {
+      if (process.env.VERCEL_ENV!=='preview' || !known) return reply(409);
+      stage='queue';
+      const {send:enqueue}=await import('@vercel/queue');
+      const code=await schedulePreviewTest(uid,device,store,enqueue);
+      return reply(code,{queued:code===202});
+    }
     if (action==='status') return reply(200,{subscribed:state.devices.length>0,key:keys.publicKey,enabled:!!known,scheduled:scope==='live' && !!process.env.CRON_SECRET});
     if (state.lease>Date.now()) return reply(409);
     const previous=JSON.stringify(state);

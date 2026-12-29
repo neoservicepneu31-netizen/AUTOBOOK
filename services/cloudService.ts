@@ -224,7 +224,7 @@ class CloudConnector {
     return this.googleResult;
   }
 
-  public async pushRequest(action:'status'|'enable'|'remove'|'sync',sub: PushSubscription|null,plan?:unknown) {
+  public async pushRequest(action:'status'|'enable'|'remove'|'sync'|'delayed',sub: PushSubscription|null,plan?:unknown) {
     const token=await auth?.currentUser?.getIdToken();
     if (!token) throw new Error('auth');
     const result=await fetch('/api/push',{method:'POST',redirect:'error',
@@ -234,7 +234,7 @@ class CloudConnector {
       const info=await result.json().catch(()=>({}));
       throw new Error(result.status===429?'429':[result.status,info.error,info.code].join('-'));
     }
-    return await result.json() as {key:string,enabled:boolean,scheduled:boolean,subscribed:boolean};
+    return await result.json() as {key:string,enabled:boolean,scheduled:boolean,subscribed:boolean,queued?:boolean};
   }
 
   public async logout(): Promise<void> {
