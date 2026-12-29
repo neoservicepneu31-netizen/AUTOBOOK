@@ -3,7 +3,7 @@ import {tr,displayLabel,currentLocale,selectLocale} from './clientLocales';
 import { ConfirmCheck } from './ConfirmCheck';
 import { PhotoPicker } from './PhotoPicker';
 import {InvoiceReport} from './InvoiceReport';
-import { prevention } from '../services/prevention.js';
+import { prevention, kinds, validDay, dayInParis, shift } from '../services/prevention.js';
 import { InvoicesListScreen } from './InvoicesListScreen';
 
 import React, { useEffect, useState, useMemo } from 'react';
@@ -250,18 +250,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
               {/* Stats Grid - Cartes du bas */}
               <div className="grid grid-cols-2 gap-3">
-                 <div className="bg-black/20 p-3 rounded-xl border border-white/10 shadow-lg group hover:border-nsp-primary/30 transition-all">
-                    <div className="flex items-center gap-2 mb-2">
-                       <Wallet size={14} className="text-nsp-primary" />
-                       <span className="text-xs text-gray-300 font-semibold">{tr("Valeur estimée")}</span>
-                    </div>
-                    <div className="flex items-baseline gap-1">
-                      <span className="text-2xl font-black text-white tracking-tighter">{proactiveStatus.estimatedValue.toLocaleString(tr('fr-FR'))}</span>
-                      <span className="text-xs font-black text-nsp-primary">€</span>
-                    </div>
-                 </div>
-
-                 <div className="bg-black/20 p-3 rounded-xl border border-white/10 shadow-lg group hover:border-nsp-primary/30 transition-all">
+                 {car.type==="car" && <div className="col-span-2" key={JSON.stringify([car.ownerId,car.id,lastMileage,car.fuelType,car.firstRegistrationDate])}><MarketPanel car={car} km={lastMileage} invoices={invoices}/></div>}
+                 <div className="col-span-2 bg-black/20 p-3 rounded-xl border border-white/10 shadow-lg group hover:border-nsp-primary/30 transition-all">
                     <div className="flex items-center gap-2 mb-2">
                        <Calendar size={14} className="text-nsp-primary" />
                        <span className="text-xs text-gray-300 font-semibold">{tr("Âge du véhicule")}</span>
@@ -817,3 +807,57 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
     </div>
   );
 };
+
+// No persistence. A different vehicle or mileage resets the comparison.
+function MarketPanel({car,km,invoices}:{car:Car,km:number,invoices:Invoice[]}){
+  const lang=currentLocale();
+  const t=(fr:string,en:string,es:string)=>lang==='en'?en:lang==='es'?es:fr;
+  const [model,setModel]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [report,setReport]=useState<{text:string,suggestions:string,links:{url:string,title:string}[]}|null>(null);
+  const year=Number(car.firstRegistrationDate?.slice(0,4));
+  const rounded=km>0?Math.max(1000,Math.round(km/1000)*1000):0;
+  const end=dayInParis(),start=shift(end,-24);
+
+
+  const ops=new Set(invoices.filter(i=>i.carId===car.id&&i.type==='maintenance'&&validDay(i.date)&&i.date>=start&&i.date<=end).flatMap(i=>kinds(i)));
+  const history=Object.entries({oilChange:'vidange',belt:'distribution',tires:'pneus',inspection:'contrôle technique',brakes:'liquide de frein'}).filter(([k])=>ops.has(k)).map(([,v])=>v);
+  const ready=validDay(car.firstRegistrationDate)&&car.firstRegistrationDate<=end&&rounded>0&&!!car.fuelType;
+  async function search(){
+    if(busy||!ready)return;
+    setBusy(true);setError('');setReport(null);
+    try{
+      const token=await cloud.getAuth()?.currentUser?.getIdToken();
+      if(!token) throw Error();
+      const response=await fetch('/api/analysis',{method:'POST',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(55000),
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({action:'market',model:model.trim(),year,km:rounded,fuel:car.fuelType,history,lang})});
+      if(response.status===400){setError(t('Vérifie la marque, le modèle et les données du véhicule.','Check make, model and vehicle data.','Revisa marca, modelo y datos.'));return;}
+      if(!response.ok)throw Error();
+      const result=await response.json();
+      if(result.available)setReport(result);
+      else setError(t('Pas assez de sources pour établir une fourchette fiable.','Insufficient sources for a price range.','Faltan fuentes para estimar el precio.'));
+    }catch{setError(t('Recherche indisponible. Réessaie plus tard.','Search unavailable. Try later.','Búsqueda no disponible. Inténtalo más tarde.'));}
+    finally{setBusy(false);}
+  }
+  return <details className="col-span-2 rounded-xl border border-white/10 bg-black/20 text-sm text-gray-200">
+    <summary className="cursor-pointer p-4 font-bold text-white"><Wallet size={16} className="inline mr-2 text-nsp-primary"/>{t('Prix de revente · France','Resale prices · France','Precios de venta · Francia')}</summary>
+    <div className="px-4 pb-4 space-y-3">
+      <p>{t('Prix affichés dans les annonces, hors négociation.','Asking prices before negotiation.','Precios anunciados antes de negociar.')}</p>
+      {!ready?<p>{t('Complète la date, le carburant et le kilométrage.','Complete the date, fuel and mileage.','Completa fecha, combustible y kilometraje.')}</p>:<>
+      <label className="block font-bold">{t('Marque, modèle et motorisation','Make, model and engine','Marca, modelo y motor')}
+        <input disabled={busy} value={model} autoComplete="off" maxLength={65} onChange={e=>{setModel(e.target.value);setError('');setReport(null)}} placeholder="Renault Clio III 1.5 dCi 90" className="block w-full mt-2 bg-black/40 p-3 rounded-xl text-base text-white border border-white/20"/>
+      </label>
+      <p className="text-xs">{t('Sans plaque, nom personnel ou VIN. Envoi à Google Gemini avec recherche Web','No plate, personal name or VIN. Sent to Google Gemini with web search','Sin matrícula, nombre personal ni VIN. Envío a Google Gemini con búsqueda web')} · {year} · {rounded.toLocaleString(lang)} km · {car.fuelType} · {t('Entretien sur 24 mois','Service in 24 months','Mantenimiento en 24 meses')} · {history.join(', ')||'—'}</p>
+      <button type="button" className="w-full rounded-xl bg-nsp-primary p-3 font-bold text-white disabled:opacity-50" onClick={search} disabled={busy||!model.trim().includes(' ')}>{busy?t('Recherche…','Searching…','Buscando…'):t('Comparer les annonces','Compare listings','Comparar anuncios')}</button>
+      </>}
+      <div role="status">{error}</div>
+      {report&&<div className="space-y-3 break-words">
+        <p className="whitespace-pre-wrap">{report.text}</p>
+        {report.links.map(({url,title},i)=><a key={url} className="block underline py-1" target="_blank" rel="noopener noreferrer" href={url}>{i+1} · {title}</a>)}
+        <iframe title="Google Search" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" className="w-full h-36 bg-white rounded-xl" srcDoc={report.suggestions}/>
+      </div>}
+    </div>
+  </details>;
+}
