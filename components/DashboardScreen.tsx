@@ -300,7 +300,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
             <strong className="text-white">{displayLabel(e.label)}</strong>
             {e.invoice.nextKm?.[e.kind]>0&&<span className="block text-amber-200">{currentLocale()==='en'?'Odometer target':currentLocale()==='es'?'Objetivo del contador':'Seuil au compteur'} · {e.invoice.nextKm[e.kind].toLocaleString(currentLocale())} km</span>}
             <span className="block text-gray-300">{tr("Facture du")} {e.invoice.date.split('-').reverse().join('/')} · {e.invoice.title}</span>
-            {e.kind==='tires' && pressureDue ?
+            {e.kmOnly ? null : e.kind==='tires' && pressureDue ?
               <span className="block text-white">{tr("Prochain contrôle de pression le")} {pressureDue.split('-').reverse().join('/')}</span> :
             <span className="block text-white">{tr("Rappel le")} {e.alert.split('-').reverse().join('/')} {tr("· Échéance le")} {e.due.split('-').reverse().join('/')}{e.estimate?(" "+tr("à confirmer")):''}</span>}
           </button>)}

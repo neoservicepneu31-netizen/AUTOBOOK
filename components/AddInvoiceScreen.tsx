@@ -106,7 +106,7 @@ export const AddInvoiceScreen: React.FC<AddInvoiceScreenProps> = ({ carId:initia
   };
 
   const nextKm=Object.fromEntries(operations.filter(k=>limits[k]).map(k=>[k,Number(limits[k])]));
-  const invalidLimit=activeTab==='maintenance'&&Object.entries(nextKm).some(([k,v])=>v<=Number(formData.km)||!Number.isSafeInteger(v)||v>9999999||(k!=='oilChange'&&!validDay(nextDates[k])));
+  const invalidLimit=activeTab==='maintenance'&&Object.entries(nextKm).some(([k,v])=>v<=Number(formData.km)||!Number.isSafeInteger(v)||v>9999999);
   const invalidDate=invalidLimit||!validDay(formData.date)||formData.date>dayInParis()||
     (activeTab==='maintenance'&&operations.some(k=>k!=='tires'&&nextDates[k]&&nextDates[k]<=formData.date));
   const handleSubmit = async () => {
