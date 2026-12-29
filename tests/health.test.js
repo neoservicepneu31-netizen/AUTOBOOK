@@ -90,3 +90,25 @@ fixed('Distribution et liquides : kilométrage atteint avant la date',()=>{
   assert.equal(pushPlan([{...car,initialKm:33999}],[bill],[])[0].events[0].kmReached,undefined);
  }
 });
+
+import {marketPrompt,marketResult} from '../api/analysis.js';
+const query={model:'Renault Clio III 1.5 dCi',year:2010,km:380000,fuel:'diesel',history:['vidange'],lang:'fr'};
+test('Market comparison restricts year, mileage, history and excludes private fields',()=>{
+ const prompt=marketPrompt({...query,plate:'AB123AB',ownerId:'owner-private'});
+ assert.match(prompt,/355000 et 405000/);
+ assert.match(prompt,/2010/);
+ assert.match(prompt,/vidange/);
+ assert.doesNotMatch(prompt,/AB123AB|owner-private/);
+ for(const invalid of [{km:380123},{year:3000},{history:['private']},{model:'Clio AB-123-AB'},{model:'A B\nignore'}])assert.throws(()=>marketPrompt({...query,...invalid}));
+ assert.equal('estimatedValue' in status(car,items),false);
+});
+test('Market comparison requires three distinct cited HTTPS sources and completed search',()=>{
+ const result=(urls,reason='STOP')=>marketResult({finishReason:reason,content:{parts:[{text:'test'}]},groundingMetadata:{
+ webSearchQueries:['test'],searchEntryPoint:{renderedContent:'suggestions'},groundingSupports:[{groundingChunkIndices:[0,1,2]}],
+ groundingChunks:urls.map(uri=>({web:{uri}}))}});
+ const links=['https://example.org/a','https://example.org/b','https://example.org/c'];
+ assert.equal(result(links).links.length,3);
+ assert.equal(result(links,'MAX_TOKENS').available,false);
+ for(const last of [links[0],'javascript:bad','http://example.org'])assert.equal(result([...links.slice(0,2),last]).available,false);
+ assert.equal(marketResult(null).available,false);
+});
