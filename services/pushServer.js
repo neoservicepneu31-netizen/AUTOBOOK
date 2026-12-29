@@ -88,7 +88,10 @@ export async function deliver(path, day, send, storage=store) {
     else if (Object.hasOwn(checkLabels,e.kind)) messages.push(task);
     else messages.push(task+' · '+(e.due>day?'prévu le ':'échéance du ')+e.due.split('-').reverse().join('/'));
   }
-  const payload=JSON.stringify({body:[...new Set(messages)].join(' · ').slice(0,190),tag:'maintenance-'+day});
+  const unique=[...new Set(messages)];
+  const full=unique.join(' · ');
+  const body=full.length<=190?full:unique[0]+' · Autres rappels à consulter dans AutoBook ('+(unique.length-1)+')';
+  const payload=JSON.stringify({body,tag:'maintenance-'+day});
   const batch=digest(JSON.stringify([pending.map(k=>[k,state.next[k]]),events.map(e=>[e.id,e.next])]));
   const retained = [];
   let count = 0;
@@ -232,6 +235,14 @@ export default async function handler(req,res) {
           for (const event of item.events.slice(0,7)) {
             if (perCar && event.kind==='tires') continue;
             const {kind,due,alert}=event;
+            if(event.kmOnly===true){
+              if(!['belt','brakes','coolant'].includes(kind)||event.kmReached!==true||
+                 !validDay(event.anchor)||event.anchor>day)return reply(400);
+              // Stable across repeated syncs. Never use the invoice day as a calendar deadline.
+              const id=digest(uid+':'+item.car+':'+kind+':km:'+event.anchor);
+              events.push(state.events?.find(e=>e.id===id)||{id,kind,next:day,kmReached:true});
+              continue;
+            }
             if (!Object.hasOwn(names,kind)||!validDay(due)||!validDay(alert)||alert>due) return reply(400);
             const id=digest(uid+':'+item.car+':'+kind+':'+due);
             const old=state.events?.find(e=>e.id===id);

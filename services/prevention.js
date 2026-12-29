@@ -41,8 +41,10 @@ export function prevention(invoices,day=dayInParis()) {
       else if(inv.inspectionResult==='unfavorable'||/défavorable|contre[- ]visite/i.test(inv.title))add(kind,inv,inv.date,0,'Vérifier le procès-verbal et la contre-visite',true);
       else add(kind,inv,shift(inv.date,24),30,'Contrôle technique',inv.inspectionResult!=='favorable');
     } else if(explicit)add(kind,inv,explicit,15,names[kind]);
+    else if(hasMileageLimit({kind,invoice:inv}))
+      plan.push({kind,invoice:inv,label:names[kind],kmOnly:true,estimate:false,alert:null,due:null});
   }
-  return plan.sort((a,b)=>a.alert.localeCompare(b.alert));
+  return plan.sort((a,b)=>(a.alert||'~').localeCompare(b.alert||'~'));
 }
 
 export const checkLabels = {
@@ -85,17 +87,21 @@ export function oilThreshold(car,invoices,oil,day=dayInParis()){
   return {km,target,reached:target!==null&&km>=target};
 }
 
-export function reachedKm(event,km){
+function hasMileageLimit(event){
   const limit=event.invoice.nextKm?.[event.kind];
   return ['belt','brakes','coolant'].includes(event.kind) && Number.isSafeInteger(limit)
-    && limit>event.invoice.km && limit<=9999999 && km>=limit;
+    && limit>event.invoice.km && limit<=9999999;
+}
+export function reachedKm(event,km){
+  return hasMileageLimit(event) && km>=event.invoice.nextKm[event.kind];
 }
 export function pushPlan(cars,invoices,notices) {
   return cars.map(car=>{
     const plan=prevention(invoices.filter(i=>i.carId===car.id));
     const today=dayInParis();
     const meter=oilThreshold(car,invoices,plan.find(e=>e.kind==='oilChange'),today);
-    const events=plan.map(e=>{
+    const events=plan.filter(e=>!e.kmOnly||reachedKm(e,meter.km)).map(e=>{
+      if(e.kmOnly)return {kind:e.kind,kmReached:true,kmOnly:true,anchor:e.invoice.date};
       const {kind,alert,due}=e;
       if(due>today && (kind==='oilChange'?meter.reached:reachedKm(e,meter.km)))
         return {kind,alert:today,due,kmReached:true};

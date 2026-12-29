@@ -68,12 +68,12 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
   const lastRevision=oil?.invoice as Invoice|undefined;
   for (const e of plan) {
     if(reachedKm(e,currentKm)){
-      pendingTasks.push({id:e.kind+'_'+e.due,label:e.label+' — kilométrage atteint',severity:'high',basis:String(e.invoice.nextKm[e.kind])+' km'});
+      pendingTasks.push({id:e.kind+'_'+(e.due||e.invoice.date),label:e.label+' — kilométrage atteint',severity:'high',basis:String(e.invoice.nextKm[e.kind])+' km'});
       continue;
     }
-    if (e.kind==='tires'||e.kind==='inspection'||e.alert>dayInParis(today)) continue;
-    if (e.due>dayInParis(today)) upcomingDeadlines.push({id:e.kind+'_'+e.due,label:e.label,date:e.due.split('-').reverse().join('/'),type:'REVISION'});
-    else if (e.kind!=='oilChange') pendingTasks.push({id:e.kind+'_'+e.due,label:e.label+' · '+e.due,severity:'low',basis:'Échéance indiquée sur la facture'});
+    if (e.kmOnly||e.kind==='tires'||e.kind==='inspection'||e.alert>dayInParis(today)) continue;
+    if (e.due>dayInParis(today)) upcomingDeadlines.push({id:e.kind+'_'+(e.due||e.invoice.date),label:e.label,date:e.due.split('-').reverse().join('/'),type:'REVISION'});
+    else if (e.kind!=='oilChange') pendingTasks.push({id:e.kind+'_'+(e.due||e.invoice.date),label:e.label+' · '+e.due,severity:'low',basis:'Échéance indiquée sur la facture'});
   }
 
   let oilStatus = car.fuelType==='electrique' ? 'Électrique' : 'Vidange non documentée';
@@ -137,7 +137,7 @@ export const calculateMaintenanceStatus = (car: Car, invoices: Invoice[], notifi
 
   const scheduledBelt=plan.find(e=>e.kind==='belt');
   if (scheduledBelt && scheduledBelt.invoice.nextKm?.belt) {
-    if(reachedKm(scheduledBelt,currentKm)||scheduledBelt.due<=dayInParis(today))healthScore-=25;
+    if(reachedKm(scheduledBelt,currentKm)||(!scheduledBelt.kmOnly&&scheduledBelt.due<=dayInParis(today)))healthScore-=25;
   } else if (lastTimingBelt) {
     const kmSinceBelt = currentKm - lastTimingBelt.km;
     const yearsSinceBelt = (today.getTime() - new Date(lastTimingBelt.date).getTime()) / (1000 * 60 * 60 * 24 * 365);
